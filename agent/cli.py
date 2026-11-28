@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import getpass
+import logging
 import os
+import re
 import sys
-from collections.abc import Callable
+import traceback
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -21,10 +25,13 @@ from agent.graph import (
 )
 from agent.llm import (
     DEFAULT_MAX_COST_USD,
+    ApiKeyError,
     CostTracker,
     OpenRouterLLM,
     cost_line,
+    cost_summary,
     describe_error,
+    verify_api_key,
 )
 from agent.models import (
     DEFAULT_BASE_URL,
@@ -37,6 +44,8 @@ from agent.models import (
 from agent.nodes import StructuredOutputError
 
 PROMPT = "lp-auditor> "
+LOG_FILE = "agent.log"
+COMMAND = re.compile(r"/[a-z]+")
 
 HELP_TEXT = """\
 LP Auditor Agent - audits a local landing-page HTML file for SEO, accessibility,
@@ -44,12 +53,24 @@ basic performance, i18n and link-safety issues, and writes a fix report.
 
 Commands:
   help, ?        Show this guide
-  /quit          Exit
   audit <path>   Audit a landing-page HTML file (or any message with a path)
+  /cost          Cost and tokens so far this session, by node and model
+  /models        Active model per role
+  /new           Clear the session (cost records, models back to first choice)
+  /quit          Exit
 
 Example:
   audit C:\\pages\\black-friday.html
+
+Start options:
+  --debug                      Show tracebacks and write them to agent.log
+  --auto <path> --yes|--no     Run one audit without questions (Y/N answered by the flag)
 """
+
+# Tracebacks go only to agent.log, and only with --debug; the logger is silent otherwise.
+logger = logging.getLogger("lp_auditor")
+logger.addHandler(logging.NullHandler())
+logger.propagate = False
 
 
 def _out(console: Console, text: str, style: str | None = None) -> None:
@@ -59,6 +80,45 @@ def _out(console: Console, text: str, style: str | None = None) -> None:
 
 def error_line(console: Console, message: str) -> None:
     _out(console, f"[ERROR] {message}", style="red")
+
+
+def error_message(exc: BaseException) -> str:
+    """The one-line text for any failure; every error in the CLI goes through here."""
+    if isinstance(
+        exc,
+        (
+            StructuredOutputError,
+            SettingsError,
+            ModelConfigError,
+            ModelsUnavailableError,
+            ApiKeyError,
+        ),
+    ):
+        return str(exc)
+    return describe_error(exc)
+
+
+def report_error(console: Console, exc: BaseException, debug: bool = False) -> None:
+    """Central error handling: one [ERROR] line; the traceback only with --debug."""
+    message = error_message(exc)
+    error_line(console, message)
+    if debug:
+        logger.error(message, exc_info=exc)
+        _out(console, "".join(traceback.format_exception(exc)).rstrip(), style="dim")
+
+
+def app_dir() -> Path:
+    """The folder of the exe, or the working directory when run from source."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path.cwd()
+
+
+def enable_debug_log(path: Path) -> None:
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
 
 
 def load_env() -> None:
@@ -76,11 +136,19 @@ def load_env() -> None:
             return
 
 
-def get_api_key(prompt: Callable[[str], str] = getpass.getpass) -> str:
+def get_api_key(prompt: Callable[[str], str] | None = getpass.getpass) -> str:
+    """Key from the environment (.env); else a hidden prompt, when one is allowed."""
     key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not key:
-        key = prompt("OpenRouter API key (input hidden): ").strip()
+    if not key and prompt is not None:
+        try:
+            key = prompt("OpenRouter API key (input hidden): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            key = ""
     return key
+
+
+class SettingsError(ValueError):
+    """A value in .env is invalid."""
 
 
 def read_max_cost() -> float:
@@ -90,11 +158,11 @@ def read_max_cost() -> float:
     try:
         value = float(raw)
     except ValueError as exc:
-        raise ValueError(
+        raise SettingsError(
             f"MAX_COST_USD is not a number: {raw!r} - fix it in .env"
         ) from exc
     if value <= 0:
-        raise ValueError("MAX_COST_USD must be greater than 0 - fix it in .env")
+        raise SettingsError("MAX_COST_USD must be greater than 0 - fix it in .env")
     return value
 
 
@@ -109,6 +177,9 @@ class App:
         writer_llm: OpenRouterLLM | None = None,
         evaluator_llm: OpenRouterLLM | None = None,
         read_answer: Callable[[str], str] = input,
+        profile: str = "free",
+        judge_model: str = "",
+        debug: bool = False,
     ) -> None:
         self.console = console
         self.llm = llm
@@ -116,13 +187,26 @@ class App:
         self.evaluator_llm = evaluator_llm or llm
         self.tracker = tracker
         self.read_answer = read_answer
+        self.profile = profile
+        self.judge_model = judge_model
+        self.debug = debug
         self._muted = False
+        for role_llm in self._llms().values():
+            # [WARN] lines are shown even while node lines are muted on resume.
+            role_llm.warn = lambda text: _out(self.console, text, style="yellow")
         self.graph = build_graph(
             llm,
             printer=self._print,
             writer_llm=self.writer_llm,
             evaluator_llm=self.evaluator_llm,
         )
+
+    def _llms(self) -> dict[str, OpenRouterLLM]:
+        return {
+            "guard": self.llm,
+            "writer": self.writer_llm,
+            "evaluator": self.evaluator_llm,
+        }
 
     def _print(self, text: str) -> None:
         if not self._muted:
@@ -149,18 +233,45 @@ class App:
         command = text.lower()
         if command in ("help", "?"):
             _out(self.console, HELP_TEXT)
-            return True
-        if command == "/quit":
+        elif command == "/quit":
             _out(self.console, "Goodbye.")
             return False
-        self.ask(text)
+        elif command == "/cost":
+            _out(self.console, cost_summary(self.tracker.records), style="cyan")
+        elif command == "/models":
+            _out(self.console, self.models_text())
+        elif command == "/new":
+            self.new_session()
+        elif COMMAND.fullmatch(command):
+            error_line(
+                self.console, f"Unknown command: {text} - type 'help' for the list"
+            )
+        else:
+            self.ask(text)
         return True
 
-    def ask(self, message: str) -> None:
-        """Run one task through the graph, streaming node updates."""
+    def models_text(self) -> str:
+        lines = [f"Profile: {self.profile}"]
+        for role, role_llm in self._llms().items():
+            fallbacks = role_llm.fallback_ids()
+            tail = f" (fallbacks: {', '.join(fallbacks)})" if fallbacks else ""
+            lines.append(f"  {role:<10} {role_llm.choice.model_id}{tail}")
+        if self.judge_model:
+            lines.append(f"  {'judge':<10} {self.judge_model} (evals only)")
+        return "\n".join(lines)
+
+    def new_session(self) -> None:
+        self.tracker.reset()
+        for role_llm in self._llms().values():
+            role_llm.reset_model()
+        _out(self.console, "Session cleared.")
+
+    def ask(self, message: str) -> bool:
+        """Run one task through the graph, streaming node updates. True when no error."""
         self.tracker.start_task()
         reply = ""
         error = ""
+        ok = False
         thread_id = new_thread_id()
         try:
             events = stream_task(self.graph, message, thread_id)
@@ -180,18 +291,20 @@ class App:
                 # its lines were already shown, so they stay quiet until it finishes.
                 self._muted = True
                 events = resume_task(self.graph, approved, thread_id)
-        except StructuredOutputError as exc:
-            error_line(self.console, str(exc))
         except Exception as exc:  # noqa: BLE001 - every failure becomes one clear line
-            error_line(self.console, describe_error(exc))
+            self._muted = False
+            report_error(self.console, exc, self.debug)
         else:
             if error:
                 error_line(self.console, error)
-            elif reply:
-                _out(self.console, reply.strip())
+            else:
+                ok = True
+                if reply:
+                    _out(self.console, reply.strip())
         finally:
             self._muted = False
         _out(self.console, cost_line(self.tracker.task_records()), style="cyan")
+        return ok
 
 
 def run_repl(app: App, read_line: Callable[[], str]) -> None:
@@ -205,8 +318,20 @@ def run_repl(app: App, read_line: Callable[[], str]) -> None:
             return
 
 
-def build_app(console: Console) -> App:
-    """Startup: env, key, model availability check. Raises SystemExit(1) on a clear error."""
+def run_auto(app: App, path: str, approve: bool) -> int:
+    """One audit with no questions; the [Y/N] answer comes from --yes / --no."""
+    answer = "Y" if approve else "N"
+
+    def auto_answer(question: str) -> str:
+        _out(app.console, f"{question}{answer} (--auto)")
+        return answer
+
+    app.read_answer = auto_answer
+    return 0 if app.ask(f"audit {path}") else 1
+
+
+def build_app(console: Console, debug: bool = False, interactive: bool = True) -> App:
+    """Startup: env, model availability, key check. Raises SystemExit(1) on a clear error."""
     load_env()
     profile = os.environ.get("PROFILE", "").strip() or "free"
     try:
@@ -215,22 +340,23 @@ def build_app(console: Console) -> App:
         base_url = config.get("base_url", DEFAULT_BASE_URL)
         available = fetch_available_models(base_url)
         choices = select_models(config, profile, available)
-    except (ValueError, ModelConfigError, ModelsUnavailableError) as exc:
-        error_line(console, str(exc))
+
+        if configure_tracing():
+            _out(
+                console,
+                "[INFO] LangSmith tracing is on "
+                f"(project: {os.environ['LANGSMITH_PROJECT']})",
+            )
+        else:
+            _out(console, "[INFO] LangSmith tracing is off")
+
+        api_key = get_api_key(getpass.getpass if interactive else None)
+        if not api_key:
+            raise ApiKeyError("No OpenRouter API key - add OPENROUTER_API_KEY to .env")
+        verify_api_key(api_key, base_url)
+    except Exception as exc:  # startup failures are one clear line
+        report_error(console, exc, debug)
         raise SystemExit(1) from exc
-
-    if configure_tracing():
-        _out(
-            console,
-            f"[INFO] LangSmith tracing is on (project: {os.environ['LANGSMITH_PROJECT']})",
-        )
-    else:
-        _out(console, "[INFO] LangSmith tracing is off")
-
-    api_key = get_api_key()
-    if not api_key:
-        error_line(console, "No OpenRouter API key - add OPENROUTER_API_KEY to .env")
-        raise SystemExit(1)
 
     tracker = CostTracker(max_cost_usd=max_cost)
     guard, writer, evaluator = choices["guard"], choices["writer"], choices["evaluator"]
@@ -242,10 +368,42 @@ def build_app(console: Console) -> App:
         f"[INFO] Profile: {profile} | guard model: {guard.model_id} "
         f"| writer model: {writer.model_id} | evaluator model: {evaluator.model_id}",
     )
-    return App(console, llm, tracker, writer_llm, evaluator_llm)
+    return App(
+        console,
+        llm,
+        tracker,
+        writer_llm,
+        evaluator_llm,
+        profile=profile,
+        judge_model=choices["judge"].model_id,
+        debug=debug,
+    )
 
 
-def main() -> int:
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="agent",
+        description="LP Auditor Agent - audits a landing-page HTML file.",
+    )
+    parser.add_argument(
+        "--debug", action="store_true", help="show tracebacks and write agent.log"
+    )
+    parser.add_argument(
+        "--auto", metavar="PATH", help="audit one file without questions"
+    )
+    answer = parser.add_mutually_exclusive_group()
+    answer.add_argument("--yes", action="store_true", help="--auto: save the report")
+    answer.add_argument("--no", action="store_true", help="--auto: do not save")
+    args = parser.parse_args(argv)
+    if args.auto and not (args.yes or args.no):
+        parser.error("--auto needs --yes or --no")
+    if (args.yes or args.no) and not args.auto:
+        parser.error("--yes / --no only work with --auto <path>")
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -253,22 +411,30 @@ def main() -> int:
         # Piped input (evals, PowerShell) is UTF-8 and may start with a BOM.
         sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
     console = Console()
+    if args.debug:
+        log_path = app_dir() / LOG_FILE
+        enable_debug_log(log_path)
+        _out(console, f"[INFO] Debug mode: tracebacks are written to {log_path}")
     _out(
         console,
         "LP Auditor Agent - type 'help' for commands, '/quit' to exit.",
         style="bold",
     )
     try:
-        app = build_app(console)
-    except SystemExit as exc:
-        return int(exc.code or 1)
-
-    read_line, app.read_answer = make_readers()
-    try:
+        try:
+            app = build_app(console, debug=args.debug, interactive=not args.auto)
+        except SystemExit as exc:
+            return int(exc.code or 1)
+        if args.auto:
+            return run_auto(app, args.auto, approve=args.yes)
+        read_line, app.read_answer = make_readers()
         run_repl(app, read_line)
+        return 0
+    except Exception as exc:  # noqa: BLE001 - last line of defence: never a raw crash
+        report_error(console, exc, args.debug)
+        return 1
     finally:
         flush_tracing()
-    return 0
 
 
 def flush_tracing() -> None:

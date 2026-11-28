@@ -66,7 +66,9 @@ def test_select_takes_first_available_and_theoretical_price() -> None:
 
     assert choices["guard"].model_id == second_guard["id"]
     assert choices["guard"].theoretical_price == Price(0.000001, 0.000003)
-    assert first_guard["id"] not in choices["guard"].fallbacks
+    fallback_ids = [c.model_id for c in choices["guard"].fallbacks]
+    assert first_guard["id"] not in fallback_ids
+    assert fallback_ids == [e["id"] for e in config["profiles"]["free"]["guard"][2:]]
 
 
 def test_select_raises_clear_error_when_none_available() -> None:
@@ -113,3 +115,32 @@ def test_fetch_available_models_network_error_is_clear() -> None:
     client = httpx.Client(transport=httpx.MockTransport(handler))
     with pytest.raises(ModelsUnavailableError, match="network"):
         fetch_available_models(client=client)
+
+
+def test_free_first_writer_is_not_gemma_or_evaluator_family() -> None:
+    free = load_config()["profiles"]["free"]
+    assert family(free["writer"][0]["id"]) not in ("google", "nvidia")
+
+
+def test_guards_turn_reasoning_off() -> None:
+    for profile in ("free", "paid"):
+        first_guard = load_config()["profiles"][profile]["guard"][0]
+        assert first_guard.get("reasoning") == {"enabled": False}
+
+
+def test_select_carries_reasoning_per_candidate() -> None:
+    config = load_config()
+    available = {i: Price() for i in _all_ids(config)}
+    guard = select_models(config, "free", available, roles=("guard",))["guard"]
+    entries = config["profiles"]["free"]["guard"]
+    assert [c.model_id for c in guard.candidates()] == [e["id"] for e in entries]
+    assert [c.reasoning for c in guard.candidates()] == [
+        e.get("reasoning") for e in entries
+    ]
+
+
+def test_validate_rejects_reasoning_that_is_not_a_mapping() -> None:
+    config = copy.deepcopy(load_config())
+    config["profiles"]["free"]["guard"][0]["reasoning"] = "off"
+    with pytest.raises(ModelConfigError, match="reasoning"):
+        validate_config(config)

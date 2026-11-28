@@ -225,6 +225,10 @@ def test_build_app_selects_guard_model(monkeypatch) -> None:
     monkeypatch.setattr(
         cli, "fetch_available_models", lambda base_url: {i: Price() for i in ids}
     )
+    checked: list[str] = []
+    monkeypatch.setattr(
+        cli, "verify_api_key", lambda key, base_url: checked.append(key)
+    )
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setenv("PROFILE", "free")
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
@@ -239,6 +243,9 @@ def test_build_app_selects_guard_model(monkeypatch) -> None:
     assert app.writer_llm.tracker is app.tracker
     assert isinstance(app.tracker, CostTracker)
     assert "[INFO] LangSmith tracing is off" in buffer.getvalue()
+    assert checked == ["test-key"]
+    assert app.profile == "free"
+    assert app.judge_model == free["judge"][0]["id"]
 
 
 def test_build_app_exits_cleanly_when_no_model(monkeypatch) -> None:
@@ -259,3 +266,185 @@ def test_byte_order_mark_is_ignored(make_llm) -> None:
     app, buffer = _app(make_llm, FakeChat())
     assert app.handle("﻿help") is True
     assert "/quit" in buffer.getvalue()
+
+
+# --------------------------------------------------------------------------- day 6
+
+
+def test_cost_command_shows_session_by_node_and_model(make_llm) -> None:
+    app, buffer = _app(make_llm, FakeChat(content=IN_SCOPE))
+    app.handle("one")
+    app.handle("two")
+    buffer.truncate(0)
+    buffer.seek(0)
+    assert app.handle("/cost") is True
+    out = buffer.getvalue()
+    assert "input_guard" in out
+    assert "google/gemma-4-31b-it:free" in out
+    assert "Session: [COST]" in out
+    assert "calls 2" in out
+
+
+def test_models_command_lists_roles(make_llm) -> None:
+    console, buffer = _console()
+    llm, tracker = make_llm(FakeChat())
+    app = cli.App(console, llm, tracker, profile="free", judge_model="x/judge")
+    app.handle("/models")
+    out = buffer.getvalue()
+    assert "Profile: free" in out
+    for role in ("guard", "writer", "evaluator"):
+        assert f"{role}" in out
+    assert "google/gemma-4-31b-it:free" in out
+    assert "x/judge (evals only)" in out
+
+
+def test_new_command_clears_session(make_llm) -> None:
+    app, buffer = _app(make_llm, FakeChat(content=IN_SCOPE))
+    app.handle("one")
+    assert app.tracker.records
+    app.handle("/new")
+    assert app.tracker.records == []
+    assert "Session cleared." in buffer.getvalue()
+
+
+def test_unknown_command_is_one_error_line(make_llm) -> None:
+    chat = FakeChat()
+    app, buffer = _app(make_llm, chat)
+    app.handle("/frobnicate")
+    assert "[ERROR] Unknown command: /frobnicate" in buffer.getvalue()
+    assert chat.calls == []
+
+
+def test_unix_style_path_is_not_a_command(make_llm) -> None:
+    app, buffer = _app(make_llm, FakeChat(content=IN_SCOPE))
+    app.handle("/tmp/page.html")
+    out = buffer.getvalue()
+    assert "Unknown command" not in out
+    assert "[INFO] Entering Node: input_guard" in out
+
+
+def test_wrong_key_at_startup_is_one_error_line(monkeypatch) -> None:
+    monkeypatch.setattr(cli, "load_env", lambda: None)
+    monkeypatch.setattr(
+        cli, "fetch_available_models", lambda base_url: _all_available()
+    )
+    monkeypatch.setattr(cli, "verify_api_key", _reject_key)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "wrong-key")
+    monkeypatch.setenv("PROFILE", "free")
+    console, buffer = _console()
+    with pytest.raises(SystemExit):
+        cli.build_app(console)
+    lines = [line for line in buffer.getvalue().splitlines() if "[ERROR]" in line]
+    assert lines == [
+        "[ERROR] OpenRouter rejected the API key (401) - check OPENROUTER_API_KEY in .env"
+    ]
+    assert "wrong-key" not in buffer.getvalue()
+    assert "Traceback" not in buffer.getvalue()
+
+
+def test_missing_key_in_auto_mode_does_not_prompt(monkeypatch) -> None:
+    monkeypatch.setattr(cli, "load_env", lambda: None)
+    monkeypatch.setattr(
+        cli, "fetch_available_models", lambda base_url: _all_available()
+    )
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    def no_prompt(_: str) -> str:
+        raise AssertionError("must not prompt")
+
+    monkeypatch.setattr(cli.getpass, "getpass", no_prompt)
+    console, buffer = _console()
+    with pytest.raises(SystemExit):
+        cli.build_app(console, interactive=False)
+    assert "[ERROR] No OpenRouter API key" in buffer.getvalue()
+
+
+def test_get_api_key_end_of_input_means_no_key(monkeypatch) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    def eof(_: str) -> str:
+        raise EOFError
+
+    assert cli.get_api_key(prompt=eof) == ""
+
+
+def test_debug_shows_traceback_and_writes_log(make_llm, tmp_path) -> None:
+    log = tmp_path / "agent.log"
+    cli.enable_debug_log(log)
+    try:
+        console, buffer = _console()
+        llm, tracker = make_llm(FakeChat(error=RuntimeError("boom")))
+        app = cli.App(console, llm, tracker, debug=True)
+        app.handle("hello")
+    finally:
+        for handler in list(cli.logger.handlers):
+            if isinstance(handler, cli.logging.FileHandler):
+                handler.close()
+                cli.logger.removeHandler(handler)
+    out = buffer.getvalue()
+    assert "[ERROR] Model call failed (RuntimeError) - try again" in out
+    assert "Traceback" in out
+    text = log.read_text(encoding="utf-8")
+    assert "Traceback" in text
+    assert "RuntimeError: boom" in text
+
+
+def test_auto_yes_saves_without_asking(make_llm, tmp_path) -> None:
+    page = _page(tmp_path)
+    app, buffer, questions, _ = _audit_app(make_llm, [])
+    assert cli.run_auto(app, str(page), approve=True) == 0
+    saved = tmp_path / "page_seo.report.md"
+    assert saved.is_file()
+    assert questions == []
+    assert f"Save report to {saved}? [Y/N] Y (--auto)" in buffer.getvalue()
+
+
+def test_auto_no_does_not_save(make_llm, tmp_path) -> None:
+    page = _page(tmp_path)
+    app, buffer, _, _ = _audit_app(make_llm, [])
+    assert cli.run_auto(app, str(page), approve=False) == 0
+    assert not (tmp_path / "page_seo.report.md").exists()
+    assert "Report not saved." in buffer.getvalue()
+
+
+def test_auto_wrong_path_exits_1_with_one_error_line(make_llm) -> None:
+    app, buffer = _app(make_llm, FakeChat(content=IN_SCOPE))
+    assert cli.run_auto(app, "no_such_page.html", approve=True) == 1
+    errors = [line for line in buffer.getvalue().splitlines() if "[ERROR]" in line]
+    assert len(errors) == 1
+    assert errors[0].startswith("[ERROR] File not found:")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--auto", "x.html"], ["--yes"], ["--auto", "x.html", "--yes", "--no"]],
+)
+def test_parse_args_rejects_bad_combinations(argv: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.parse_args(argv)
+
+
+def test_parse_args_auto() -> None:
+    args = cli.parse_args(["--auto", "C:\\p\\a b.html", "--no", "--debug"])
+    assert (args.auto, args.yes, args.no, args.debug) == (
+        "C:\\p\\a b.html",
+        False,
+        True,
+        True,
+    )
+
+
+def _all_available() -> dict[str, Price]:
+    config = cli.load_config()
+    return {
+        e["id"]: Price()
+        for roles in config["profiles"].values()
+        for es in roles.values()
+        for e in es
+    }
+
+
+def _reject_key(key: str, base_url: str) -> None:
+    from agent.llm import KEY_REJECTED
+
+    raise cli.ApiKeyError(KEY_REJECTED)

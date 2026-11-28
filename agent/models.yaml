@@ -5,23 +5,33 @@
 #   whose pricing is used to compute theoretical_cost_usd.
 # writer and evaluator must come from different model families (provider prefix).
 # judge: evals only, one fixed paid model that is never the writer under test.
+# reasoning (optional): sent as-is in OpenRouter's `reasoning` request field.
+#   The guards turn it off: a yes/no classification does not need a long chain of
+#   thought, and with it on the guard spent 800-2200 output tokens per call instead of ~35.
+# Free writers: gemma is last because its free endpoint is throttled upstream (429).
 
 base_url: https://openrouter.ai/api/v1
 
 profiles:
   free:
     guard:
+      # particle-1 with reasoning off classified 28/28 test messages right;
+      # nemotron with reasoning off misjudged ~1 in 5 audit requests by their file path.
+      - id: particle-ai/particle-1:free
+        theoretical_price_from: particle-ai/particle-1
+        reasoning: {enabled: false}
       - id: nvidia/nemotron-3.5-lightning:free
         theoretical_price_from: nvidia/nemotron-3.5-lightning
+        reasoning: {enabled: false}
       - id: google/gemma-4-31b-it:free
         theoretical_price_from: google/gemma-4-31b-it
-      - id: google/gemma-4-26b-a4b-it:free
-        theoretical_price_from: google/gemma-4-26b-a4b-it
+        reasoning: {enabled: false}
     writer:
+      - id: particle-ai/particle-1:free
+        theoretical_price_from: particle-ai/particle-1
+      - id: baidu/ernie-5.5-flash-preview:free
       - id: google/gemma-4-31b-it:free
         theoretical_price_from: google/gemma-4-31b-it
-      - id: google/gemma-4-26b-a4b-it:free
-        theoretical_price_from: google/gemma-4-26b-a4b-it
     evaluator:
       - id: nvidia/nemotron-3-ultra-550b-a55b:free
         theoretical_price_from: nvidia/nemotron-3-ultra-550b-a55b
@@ -33,6 +43,7 @@ profiles:
   paid:
     guard:
       - id: google/gemini-3.1-flash-lite
+        reasoning: {enabled: false}
       - id: mistralai/mistral-small-3.2-24b-instruct
     writer:
       - id: google/gemini-3.1-flash-lite

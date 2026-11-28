@@ -42,7 +42,12 @@ class ModelChoice:
     model_id: str
     price: Price
     theoretical_price: Price
-    fallbacks: tuple[str, ...] = field(default_factory=tuple)
+    fallbacks: tuple[ModelChoice, ...] = field(default_factory=tuple)
+    reasoning: dict[str, Any] | None = None
+
+    def candidates(self) -> tuple[ModelChoice, ...]:
+        """This model first, then its fallbacks, in models.yaml order."""
+        return (self, *self.fallbacks)
 
 
 def resource_path(relative: str) -> Path:
@@ -92,6 +97,11 @@ def validate_config(config: Any) -> None:
                 if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
                     raise ModelConfigError(
                         f"Every model in {profile}/{role} needs an 'id'"
+                    )
+                if "reasoning" in entry and not isinstance(entry["reasoning"], dict):
+                    raise ModelConfigError(
+                        f"'reasoning' of {entry['id']} must be a mapping, "
+                        "e.g. {enabled: false}"
                     )
                 if (
                     profile == "free"
@@ -169,16 +179,29 @@ def select_models(
                 f"No available model for role '{role}' in profile '{profile}' ({listed}) "
                 "- update agent/models.yaml"
             )
-        first = usable[0]
-        model_id = first["id"]
-        price = available[model_id]
-        twin = first.get("theoretical_price_from")
-        theoretical = available.get(twin, price) if twin else price
+        first, *rest = (_choice(role, e, available) for e in usable)
         chosen[role] = ModelChoice(
             role=role,
-            model_id=model_id,
-            price=price,
-            theoretical_price=theoretical,
-            fallbacks=tuple(e["id"] for e in usable[1:]),
+            model_id=first.model_id,
+            price=first.price,
+            theoretical_price=first.theoretical_price,
+            fallbacks=tuple(rest),
+            reasoning=first.reasoning,
         )
     return chosen
+
+
+def _choice(
+    role: str, entry: dict[str, Any], available: dict[str, Price]
+) -> ModelChoice:
+    model_id = entry["id"]
+    price = available[model_id]
+    twin = entry.get("theoretical_price_from")
+    theoretical = available.get(twin, price) if twin else price
+    return ModelChoice(
+        role=role,
+        model_id=model_id,
+        price=price,
+        theoretical_price=theoretical,
+        reasoning=entry.get("reasoning"),
+    )
