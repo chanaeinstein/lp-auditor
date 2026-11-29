@@ -9,18 +9,25 @@ import os
 import re
 import sys
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 from rich.console import Console
 
 from agent.graph import (
     INTERRUPT,
+    RUN_NAME,
+    SUMMARY_RUN_NAME,
     build_graph,
+    build_summary_graph,
     configure_tracing,
     new_thread_id,
     resume_task,
+    stream_summary,
     stream_task,
 )
 from agent.llm import (
@@ -28,6 +35,7 @@ from agent.llm import (
     ApiKeyError,
     CostTracker,
     OpenRouterLLM,
+    UsageRecord,
     cost_line,
     cost_summary,
     describe_error,
@@ -41,7 +49,8 @@ from agent.models import (
     load_config,
     select_models,
 )
-from agent.nodes import StructuredOutputError
+from agent.nodes import SEVERITY_ORDER, StructuredOutputError, sort_findings
+from agent.tools import score, summary_path
 
 PROMPT = "lp-auditor> "
 LOG_FILE = "agent.log"
@@ -56,7 +65,8 @@ Commands:
   audit <path>   Audit a landing-page HTML file (or any message with a path)
   /cost          Cost and tokens so far this session, by node and model
   /models        Active model per role
-  /new           Clear the session (cost records, models back to first choice)
+  /new           Clear the session (tasks, cost records, models back to first choice)
+  /summary       Save a summary of this session to a .txt file (asks [Y/N] first)
   /quit          Exit
 
 Example:
@@ -166,6 +176,93 @@ def read_max_cost() -> float:
     return value
 
 
+@dataclass
+class TaskRecord:
+    """What one task of the session did, for /summary."""
+
+    request: str
+    outcome: str
+    page_path: str = ""
+    findings: list[dict[str, Any]] = field(default_factory=list)
+    saved_path: str = ""
+    error: str = ""
+    records: list[UsageRecord] = field(default_factory=list)
+
+    @classmethod
+    def from_state(
+        cls, request: str, state: dict[str, Any], records: Sequence[UsageRecord]
+    ) -> TaskRecord:
+        if state.get("error"):
+            outcome = "error"
+        elif state.get("in_scope") is False or state.get("injection_in_message"):
+            outcome = "refused"
+        else:
+            outcome = "audited"
+        return cls(
+            request=request,
+            outcome=outcome,
+            page_path=state.get("page_path", ""),
+            findings=list(state.get("findings", [])),
+            saved_path=state.get("saved_path", ""),
+            error=state.get("error", ""),
+            records=list(records),
+        )
+
+
+def _task_lines(number: int, task: TaskRecord) -> list[str]:
+    lines = [f"{number}. {task.request}"]
+    if task.outcome == "error":
+        lines.append(f"   Result: error - {task.error}")
+    elif task.outcome == "refused":
+        lines.append("   Result: refused (out of scope or blocked)")
+    else:
+        passed, total = score(task.findings)
+        counts = {
+            s: sum(f["severity"] == s for f in task.findings) for s in SEVERITY_ORDER
+        }
+        lines.append(
+            f"   Result: audited {Path(task.page_path).name} - Score {passed}/{total} "
+            f"| Issues {len(task.findings)} (high {counts['high']}, "
+            f"medium {counts['medium']}, low {counts['low']})"
+        )
+        if task.findings:
+            ids = ", ".join(f["rule_id"] for f in sort_findings(task.findings))
+            lines.append(f"   Rule ids: {ids}")
+        report = f"saved to {task.saved_path}" if task.saved_path else "not saved"
+        lines.append(f"   Report: {report}")
+    lines.append(f"   {cost_line(task.records)}")
+    return lines
+
+
+def session_summary(
+    tasks: Sequence[TaskRecord],
+    records: Sequence[UsageRecord],
+    models: str,
+    now: datetime,
+) -> str:
+    """Plain-text session summary for /summary. Built in Python, no model call."""
+    by_outcome = {o: sum(t.outcome == o for t in tasks) for o in ("audited", "refused")}
+    errors = len(tasks) - by_outcome["audited"] - by_outcome["refused"]
+    lines = [
+        "LP Auditor Agent - session summary",
+        f"Created: {now:%Y-%m-%d %H:%M:%S}",
+        "",
+        models,
+        "",
+        (
+            f"Tasks: {len(tasks)} (audited {by_outcome['audited']}, "
+            f"refused {by_outcome['refused']}, errors {errors})"
+        ),
+        "",
+    ]
+    for number, task in enumerate(tasks, start=1):
+        lines.extend(_task_lines(number, task))
+        lines.append("")
+    lines.append("Session cost by node and model:")
+    lines.append(cost_summary(records))
+    return "\n".join(lines) + "\n"
+
+
 class App:
     """The REPL logic, independent of the input source so it can be tested."""
 
@@ -180,8 +277,11 @@ class App:
         profile: str = "free",
         judge_model: str = "",
         debug: bool = False,
+        summary_dir: Path | None = None,
     ) -> None:
         self.console = console
+        self.tasks: list[TaskRecord] = []
+        self.summary_dir = summary_dir or app_dir()
         self.llm = llm
         self.writer_llm = writer_llm or llm
         self.evaluator_llm = evaluator_llm or llm
@@ -200,6 +300,7 @@ class App:
             writer_llm=self.writer_llm,
             evaluator_llm=self.evaluator_llm,
         )
+        self.summary_graph = build_summary_graph(printer=self._print)
 
     def _llms(self) -> dict[str, OpenRouterLLM]:
         return {
@@ -242,6 +343,8 @@ class App:
             _out(self.console, self.models_text())
         elif command == "/new":
             self.new_session()
+        elif command == "/summary":
+            self.summary()
         elif COMMAND.fullmatch(command):
             error_line(
                 self.console, f"Unknown command: {text} - type 'help' for the list"
@@ -262,19 +365,22 @@ class App:
 
     def new_session(self) -> None:
         self.tracker.reset()
+        self.tasks.clear()
         for role_llm in self._llms().values():
             role_llm.reset_model()
         _out(self.console, "Session cleared.")
 
-    def ask(self, message: str) -> bool:
-        """Run one task through the graph, streaming node updates. True when no error."""
-        self.tracker.start_task()
-        reply = ""
-        error = ""
-        ok = False
-        thread_id = new_thread_id()
+    def _drive(
+        self,
+        graph: Any,
+        events: Iterator[tuple[str, Any]],
+        thread_id: str,
+        run_name: str,
+    ) -> dict[str, Any]:
+        """Stream a graph to its end, asking [Y/N] at each interrupt(). Returns the
+        merged state updates. Errors propagate to the caller."""
+        state: dict[str, Any] = {}
         try:
-            events = stream_task(self.graph, message, thread_id)
             while True:
                 question = ""
                 for node, update in events:
@@ -282,29 +388,68 @@ class App:
                         question = update.get("question", "Continue? [Y/N]")
                         continue
                     self._muted = False
-                    reply = update.get("reply", reply)
-                    error = update.get("error", error)
+                    state.update(update)
                 if not question:
-                    break
+                    return state
                 approved = self.confirm(question)
-                # On resume LangGraph runs confirm_save again from its start;
+                # On resume LangGraph runs the interrupted node again from its start;
                 # its lines were already shown, so they stay quiet until it finishes.
                 self._muted = True
-                events = resume_task(self.graph, approved, thread_id)
-        except Exception as exc:  # noqa: BLE001 - every failure becomes one clear line
-            self._muted = False
-            report_error(self.console, exc, self.debug)
-        else:
-            if error:
-                error_line(self.console, error)
-            else:
-                ok = True
-                if reply:
-                    _out(self.console, reply.strip())
+                events = resume_task(graph, approved, thread_id, run_name)
         finally:
             self._muted = False
-        _out(self.console, cost_line(self.tracker.task_records()), style="cyan")
+
+    def ask(self, message: str) -> bool:
+        """Run one task through the graph, streaming node updates. True when no error."""
+        self.tracker.start_task()
+        state: dict[str, Any] = {}
+        ok = False
+        thread_id = new_thread_id()
+        try:
+            events = stream_task(self.graph, message, thread_id)
+            state = self._drive(self.graph, events, thread_id, RUN_NAME)
+        except Exception as exc:  # noqa: BLE001 - every failure becomes one clear line
+            state["error"] = error_message(exc)
+            report_error(self.console, exc, self.debug)
+        else:
+            if state.get("error"):
+                error_line(self.console, state["error"])
+            else:
+                ok = True
+                if state.get("reply"):
+                    _out(self.console, state["reply"].strip())
+        records = self.tracker.task_records()
+        self.tasks.append(TaskRecord.from_state(message, state, records))
+        _out(self.console, cost_line(records), style="cyan")
         return ok
+
+    def summary_text(self, now: datetime) -> str:
+        return session_summary(
+            self.tasks, self.tracker.records, self.models_text(), now
+        )
+
+    def summary(self, now: datetime | None = None) -> bool:
+        """The /summary command: show the session summary, save it only after [Y/N]."""
+        if not self.tasks:
+            _out(self.console, "No tasks yet in this session - nothing to summarize.")
+            return True
+        now = now or datetime.now()
+        path = str(summary_path(self.summary_dir, now))
+        thread_id = new_thread_id()
+        try:
+            events = stream_summary(
+                self.summary_graph, self.summary_text(now), path, thread_id
+            )
+            state = self._drive(self.summary_graph, events, thread_id, SUMMARY_RUN_NAME)
+        except Exception as exc:  # noqa: BLE001 - every failure becomes one clear line
+            report_error(self.console, exc, self.debug)
+            return False
+        if state.get("error"):
+            error_line(self.console, state["error"])
+            return False
+        if state.get("reply"):
+            _out(self.console, state["reply"])
+        return True
 
 
 def run_repl(app: App, read_line: Callable[[], str]) -> None:

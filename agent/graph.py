@@ -21,7 +21,9 @@ from agent.nodes import (
     AuditState,
     ChatLLM,
     Printer,
+    SummaryState,
     make_confirm_save,
+    make_confirm_summary,
     make_content_guard,
     make_evaluator,
     make_input_guard,
@@ -30,14 +32,17 @@ from agent.nodes import (
     make_retrieve_rules,
     make_run_checks,
     make_save_report,
+    make_save_summary,
     make_write_report,
     route_after_confirm,
+    route_after_confirm_summary,
     route_after_eval,
     route_after_guard,
     route_after_load,
 )
 
 RUN_NAME = "lp-audit"
+SUMMARY_RUN_NAME = "lp-session-summary"
 DEFAULT_LANGSMITH_PROJECT = "lp-auditor"
 INTERRUPT = "__interrupt__"
 
@@ -88,9 +93,24 @@ def build_graph(
     return graph.compile(checkpointer=InMemorySaver())
 
 
-def task_config(thread_id: str) -> dict[str, Any]:
+def build_summary_graph(printer: Printer = print) -> Any:
+    """The /summary flow: confirm_summary stops with interrupt() -> save_summary | END."""
+    graph = StateGraph(SummaryState)
+    graph.add_node("confirm_summary", make_confirm_summary(printer))
+    graph.add_node("save_summary", make_save_summary(printer))
+    graph.add_edge(START, "confirm_summary")
+    graph.add_conditional_edges(
+        "confirm_summary",
+        route_after_confirm_summary,
+        {"save_summary": "save_summary", "end": END},
+    )
+    graph.add_edge("save_summary", END)
+    return graph.compile(checkpointer=InMemorySaver())
+
+
+def task_config(thread_id: str, run_name: str = RUN_NAME) -> dict[str, Any]:
     return {
-        "run_name": RUN_NAME,
+        "run_name": run_name,
         "tags": ["lp-auditor"],
         "configurable": {"thread_id": thread_id},
     }
@@ -100,9 +120,11 @@ def new_thread_id() -> str:
     return uuid.uuid4().hex
 
 
-def _updates(graph: Any, graph_input: Any, thread_id: str) -> Iterator[tuple[str, Any]]:
+def _updates(
+    graph: Any, graph_input: Any, thread_id: str, run_name: str = RUN_NAME
+) -> Iterator[tuple[str, Any]]:
     """Yield (node_name, state_update); an interrupt yields (INTERRUPT, its value)."""
-    config = task_config(thread_id)
+    config = task_config(thread_id, run_name)
     for chunk in graph.stream(graph_input, config=config, stream_mode="updates"):
         for node, update in chunk.items():
             if node == INTERRUPT:
@@ -119,9 +141,19 @@ def stream_task(
     yield from _updates(graph, initial, thread_id or new_thread_id())
 
 
-def resume_task(graph: Any, answer: Any, thread_id: str) -> Iterator[tuple[str, Any]]:
+def stream_summary(
+    graph: Any, summary: str, path: str, thread_id: str
+) -> Iterator[tuple[str, Any]]:
+    """Run the /summary graph. Stops with an (INTERRUPT, value) item at the [Y/N] question."""
+    initial: SummaryState = {"summary": summary, "summary_path": path}
+    yield from _updates(graph, initial, thread_id, SUMMARY_RUN_NAME)
+
+
+def resume_task(
+    graph: Any, answer: Any, thread_id: str, run_name: str = RUN_NAME
+) -> Iterator[tuple[str, Any]]:
     """Continue a task that stopped at interrupt(), passing the user's answer."""
-    yield from _updates(graph, Command(resume=answer), thread_id)
+    yield from _updates(graph, Command(resume=answer), thread_id, run_name)
 
 
 def configure_tracing() -> bool:

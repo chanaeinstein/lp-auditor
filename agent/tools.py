@@ -10,6 +10,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
@@ -727,6 +728,17 @@ def report_path(page_path: str | Path) -> Path:
 def save_report(page_path: str | Path, report: str) -> Path:
     path = report_path(page_path)
     path.write_text(report, encoding="utf-8")
+    return path
+
+
+def summary_path(folder: str | Path, now: datetime) -> Path:
+    """`session-summary-<YYYYMMDD-HHMMSS>.txt` in the given folder (the /summary command)."""
+    return Path(folder) / f"session-summary-{now:%Y%m%d-%H%M%S}.txt"
+
+
+def save_text(path: str | Path, text: str) -> Path:
+    path = Path(path)
+    path.write_text(text, encoding="utf-8")
     return path
 
 

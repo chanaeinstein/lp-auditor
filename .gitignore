@@ -7,6 +7,7 @@ __pycache__/
 *.pyc
 *.log
 *.report.md
+session-summary-*.txt
 *.spec
 .pytest_cache/
 .ruff_cache/

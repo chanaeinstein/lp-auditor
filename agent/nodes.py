@@ -25,6 +25,7 @@ from agent.tools import (
     retrieve_rules,
     run_checks,
     save_report,
+    save_text,
     score,
     visible_text,
 )
@@ -538,3 +539,60 @@ def make_save_report(printer: Printer = print) -> Callable[[AuditState], AuditSt
         return {"saved_path": str(path), "reply": f"Report saved to {path}"}
 
     return save_report_node
+
+
+# --------------------------------------------------------------------------- /summary
+
+
+class SummaryState(TypedDict, total=False):
+    """State of the small /summary graph: confirm_summary -> save_summary | END."""
+
+    summary: str
+    summary_path: str
+    save_approved: bool
+    saved_path: str
+    error: str
+    reply: str
+
+
+SUMMARY_NOT_SAVED_TEXT = "Session summary not saved."
+
+
+def make_confirm_summary(
+    printer: Printer = print,
+) -> Callable[[SummaryState], SummaryState]:
+    def confirm_summary(state: SummaryState) -> SummaryState:
+        info("confirm_summary", printer)
+        printer(state.get("summary", "").strip())
+        # Writing a file needs the user's OK: the graph stops here.
+        answer = interrupt(
+            {"question": f"Save session summary to {state['summary_path']}? [Y/N]"}
+        )
+        approved = is_yes(answer)
+        update: SummaryState = {"save_approved": approved}
+        if not approved:
+            update["reply"] = SUMMARY_NOT_SAVED_TEXT
+        return update
+
+    return confirm_summary
+
+
+def route_after_confirm_summary(state: SummaryState) -> str:
+    return "save_summary" if state.get("save_approved") else "end"
+
+
+def make_save_summary(
+    printer: Printer = print,
+) -> Callable[[SummaryState], SummaryState]:
+    def save_summary_node(state: SummaryState) -> SummaryState:
+        info("save_summary", printer)
+        try:
+            path = save_text(state["summary_path"], state.get("summary", ""))
+        except OSError as exc:
+            return {
+                "error": f"Cannot write the session summary ({exc.strerror or exc}) - "
+                "check that the folder is writable"
+            }
+        return {"saved_path": str(path), "reply": f"Session summary saved to {path}"}
+
+    return save_summary_node

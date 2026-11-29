@@ -95,7 +95,8 @@ Build the exe yourself: `powershell -ExecutionPolicy Bypass -File scripts\build.
 | `audit <path>`, or any message that contains a path | Runs the audit graph |
 | `/cost` | Cost and tokens so far this session, by node and model |
 | `/models` | Active model per role, with fallbacks |
-| `/new` | Clears the session state |
+| `/new` | Clears the session state (tasks and cost records) |
+| `/summary` | Bonus: shows a summary of the session (each task, its score, issues, whether the report was saved, and cost by node and model), then asks `Save session summary to <path>? [Y/N]` and only on Y writes `session-summary-<YYYYMMDD-HHMMSS>.txt` next to `agent.exe` (or in the working folder from source). The summary is built in Python, with no model call |
 | `/quit` | Exit |
 
 After each task the agent prints:
@@ -234,7 +235,8 @@ Report not saved.
 | **GuardRails** | `input_guard` ([agent/nodes.py](agent/nodes.py), `make_input_guard`) classifies scope and injection in the user message. `content_guard` (`make_content_guard`) catches hidden AI instructions in the page and reports them as `SEC-INJ`. `refuse` (`make_refuse`) gives the fixed reply |
 | **Gates** | Conditional edges in [agent/graph.py](agent/graph.py): `route_after_guard`, `route_after_load`, `route_after_eval`, `route_after_confirm` ([agent/nodes.py](agent/nodes.py)). The budget gate is `CostTracker` in [agent/llm.py](agent/llm.py) |
 | **Evaluator** | `evaluator` node (`make_evaluator`, [agent/nodes.py](agent/nodes.py)) runs on a different model family from the writer and allows one revision loop back to `write_report`. A second failure adds a warning line to the report |
-| **HITL** | `confirm_save` calls `interrupt()` and asks `[Y/N]` before any file is written (`make_confirm_save`). `resume_task` in [agent/graph.py](agent/graph.py) passes the answer back |
+| **HITL** | `confirm_save` calls `interrupt()` and asks `[Y/N]` before any file is written (`make_confirm_save`). `resume_task` in [agent/graph.py](agent/graph.py) passes the answer back. The `/summary` flow does the same: `build_summary_graph` runs `confirm_summary` (`interrupt()`, `[Y/N]`) -> `save_summary` |
+| **Bonus: /summary** | `/summary` in [agent/cli.py](agent/cli.py) (`App.summary`, `session_summary`), nodes `make_confirm_summary` / `make_save_summary` in [agent/nodes.py](agent/nodes.py), tests in [tests/test_summary.py](tests/test_summary.py) |
 | **RAG** | BM25 over `agent/knowledge/rules.md`: `build_index`, `retrieve_rules` in [agent/tools.py](agent/tools.py), used by the `retrieve_rules` node |
 | **LangSmith** | `configure_tracing` in [agent/graph.py](agent/graph.py). Optional; prints `[INFO] LangSmith tracing is off` without a key |
 | **Streaming** | `graph.stream(..., stream_mode="updates")` in [agent/graph.py](agent/graph.py). Every node prints `[INFO] Entering Node: <name>` (`info` in [agent/nodes.py](agent/nodes.py)) |
