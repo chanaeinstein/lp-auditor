@@ -11,3 +11,6 @@ session-summary-*.txt
 *.spec
 .pytest_cache/
 .ruff_cache/
+uploads/
+node_modules/
+desktop/ui/dist/

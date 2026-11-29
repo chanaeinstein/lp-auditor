@@ -1,0 +1,632 @@
+"""Tests for the desktop API (agent/api.py, agent/api_session.py).
+
+FastAPI TestClient against the real graph; every LLM is a fake, no network is used.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import openai
+import pytest
+from fastapi.testclient import TestClient
+
+from agent import api
+from agent.api_session import (
+    ApiError,
+    Backend,
+    Session,
+    classify_error,
+    classify_state_error,
+)
+from agent.llm import KEY_REJECTED, ApiKeyError, BudgetExceededError
+from agent.models import ModelsUnavailableError
+from tests.conftest import FakeChat
+
+FIXTURES = Path(__file__).resolve().parent.parent / "evals" / "fixtures"
+SEO_PAGE = FIXTURES / "page_seo.html"
+IN_SCOPE = '{"in_scope": true, "injection": false, "reason": "audit"}'
+OUT_OF_SCOPE = '{"in_scope": false, "injection": false, "reason": "weather"}'
+CLEAN_PAGE = '{"injection": false, "quote": ""}'
+WRITER = "## Summary\nSix.\n\n## Issues\n" + "\n".join(
+    f"### [high] {i} - t"
+    for i in ("SEO-01", "SEO-03", "SEO-05", "SEO-06", "SEO-07", "SEO-09")
+)
+HEADERS = {api.CLIENT_HEADER: "1"}
+AUDIT_NODES = [
+    "input_guard",
+    "load_page",
+    "content_guard",
+    "run_checks",
+    "retrieve_rules",
+    "write_report",
+    "evaluator",
+    "confirm_save",
+]
+
+
+class ScriptedChat(FakeChat):
+    """Returns the given replies in order, then repeats the last one."""
+
+    def __init__(self, replies: list[str]) -> None:
+        super().__init__()
+        self.replies = list(replies)
+
+    def invoke(self, messages):  # type: ignore[override]
+        if len(self.replies) > 1:
+            self.content = self.replies.pop(0)
+        else:
+            self.content = self.replies[0]
+        return super().invoke(messages)
+
+
+GuardFactory = Callable[[], FakeChat]
+
+
+@pytest.fixture
+def make_client(make_llm, tmp_path, monkeypatch):
+    """A TestClient over a Backend whose sessions use fake LLMs."""
+    monkeypatch.setenv("LP_UPLOAD_DIR", str(tmp_path / "uploads"))
+
+    def _make(
+        guard: GuardFactory | None = None,
+        api_key: str = "sk-or-test-key-123",
+        key_checker: Callable[[str], None] = lambda key: None,
+    ) -> tuple[TestClient, Backend]:
+        def factory(key: str) -> Session:
+            guard_chat = guard() if guard else ScriptedChat([IN_SCOPE, CLEAN_PAGE])
+            llm, tracker = make_llm(guard_chat)
+            writer, _ = make_llm(FakeChat(content=WRITER), tracker)
+            evaluator, _ = make_llm(FakeChat(content='{"passed": true}'), tracker)
+            return Session(
+                llm, tracker, writer, evaluator, summary_dir=tmp_path / "summaries"
+            )
+
+        backend = Backend(
+            api_key=api_key,
+            key_source="env",
+            session_factory=factory,
+            key_checker=key_checker,
+        )
+        (tmp_path / "summaries").mkdir(exist_ok=True)
+        return TestClient(api.create_app(backend, keepalive=0.05)), backend
+
+    return _make
+
+
+def _page(tmp_path: Path, name: str = "page_seo.html") -> Path:
+    page = tmp_path / name
+    page.write_bytes(SEO_PAGE.read_bytes())
+    return page
+
+
+def _wait(client: TestClient, task_id: str, timeout: float = 10) -> dict[str, Any]:
+    """Poll the task until it waits for an answer or ends."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = client.get(f"/api/tasks/{task_id}").json()
+        if result["status"] != "running":
+            return result
+        time.sleep(0.02)
+    raise AssertionError("task did not stop in time")
+
+
+def _events(
+    client: TestClient, task_id: str, stop_on_wait: bool = False, **headers: str
+) -> list[dict[str, Any]]:
+    url = f"/api/tasks/{task_id}/events"
+    params = {"stop_on_wait": "true"} if stop_on_wait else {}
+    events: list[dict[str, Any]] = []
+    with client.stream("GET", url, params=params, headers=headers) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        for line in response.iter_lines():
+            if line.startswith("data: "):
+                events.append(json.loads(line[len("data: ") :]))
+    return events
+
+
+def _start(client: TestClient, **body: str) -> str:
+    response = client.post("/api/audit", json=body, headers=HEADERS)
+    assert response.status_code == 202, response.text
+    return response.json()["task_id"]
+
+
+# --------------------------------------------------------------------------- basics
+
+
+def test_health_reports_key_and_never_the_key_itself(make_client) -> None:
+    client, _ = make_client()
+    body = client.get("/api/health").json()
+    assert body["status"] == "ok"
+    assert body["key_configured"] is True
+    assert body["key_source"] == "env"
+    assert "sk-or-test-key-123" not in json.dumps(body)
+
+
+def test_health_without_key(make_client) -> None:
+    client, _ = make_client(api_key="")
+    body = client.get("/api/health").json()
+    assert body["key_configured"] is False
+    assert body["key_source"] == ""
+
+
+def test_post_without_client_header_is_rejected(make_client) -> None:
+    client, _ = make_client()
+    response = client.post("/api/audit", json={"message": "audit x.html"})
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "client_header"
+
+
+def test_cors_allows_only_known_origins(make_client) -> None:
+    client, _ = make_client()
+    preflight = {
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": api.CLIENT_HEADER,
+    }
+    ok = client.options(
+        "/api/audit", headers={"Origin": "http://localhost:5173", **preflight}
+    )
+    assert ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    bad = client.options(
+        "/api/audit", headers={"Origin": "https://evil.example", **preflight}
+    )
+    assert "access-control-allow-origin" not in bad.headers
+
+
+def test_help_returns_cli_guide(make_client) -> None:
+    client, _ = make_client()
+    assert "/summary" in client.get("/api/help").json()["text"]
+
+
+def test_audit_without_key_is_401(make_client) -> None:
+    client, _ = make_client(api_key="")
+    response = client.post(
+        "/api/audit", json={"message": "audit a.html"}, headers=HEADERS
+    )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "key_missing"
+
+
+def test_empty_message_is_400(make_client) -> None:
+    client, _ = make_client()
+    response = client.post("/api/audit", json={"message": "  "}, headers=HEADERS)
+    assert response.status_code == 400
+
+
+def test_too_long_message_is_422(make_client) -> None:
+    client, _ = make_client()
+    response = client.post(
+        "/api/audit", json={"message": "a" * (api.MESSAGE_MAX + 1)}, headers=HEADERS
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_unknown_task_is_404(make_client) -> None:
+    client, _ = make_client()
+    client.get("/api/models")  # start the session
+    response = client.get("/api/tasks/nope")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "task_not_found"
+
+
+# --------------------------------------------------------------------------- API key
+
+
+def test_set_key_keeps_it_in_memory(make_client) -> None:
+    checked: list[str] = []
+    client, backend = make_client(api_key="", key_checker=checked.append)
+    response = client.post(
+        "/api/key", json={"api_key": "sk-or-v1-abcdef123456"}, headers=HEADERS
+    )
+    assert response.status_code == 200
+    assert "sk-or" not in response.text
+    assert checked == ["sk-or-v1-abcdef123456"]
+    assert client.get("/api/health").json()["key_source"] == "app"
+    assert backend.has_key
+
+
+def test_rejected_key_is_401(make_client) -> None:
+    def reject(_: str) -> None:
+        raise ApiKeyError(KEY_REJECTED)
+
+    client, backend = make_client(api_key="", key_checker=reject)
+    response = client.post(
+        "/api/key", json={"api_key": "sk-or-v1-wrongwrong"}, headers=HEADERS
+    )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "key_invalid"
+    assert not backend.has_key
+
+
+def test_badly_shaped_key_is_400(make_client) -> None:
+    client, _ = make_client(api_key="")
+    response = client.post("/api/key", json={"api_key": "a b"}, headers=HEADERS)
+    assert response.status_code == 400
+
+
+# --------------------------------------------------------------------------- audits
+
+
+def test_audit_streams_nodes_waits_then_saves(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    page = _page(tmp_path)
+    task_id = _start(client, message=f"audit {page}")
+
+    waiting = _wait(client, task_id)
+    assert waiting["status"] == "waiting"
+    saved = tmp_path / "page_seo.report.md"
+    assert waiting["question"] == f"Save report to {saved}? [Y/N]"
+    assert waiting["report"].startswith("# Landing Page Audit: page_seo.html")
+    assert not saved.exists()  # nothing is written before the answer
+
+    first = _events(client, task_id, stop_on_wait=True)
+    entered = [e["node"] for e in first if e["type"] == "node"]
+    assert entered == AUDIT_NODES
+    assert all(
+        e["line"] == f"[INFO] Entering Node: {e['node']}"
+        for e in first
+        if e["type"] == "node"
+    )
+    assert first[-1]["type"] == "interrupt"
+    assert "Score: 18/24" in first[-1]["report"]
+
+    response = client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": True}, headers=HEADERS
+    )
+    assert response.status_code == 200
+    events = _events(client, task_id)
+    after = events[len(first) :]
+    assert [e["node"] for e in after if e["type"] == "node"] == ["save_report"]
+    assert after[0] == {"type": "answer", "seq": len(first), "approved": True}
+    done = events[-1]
+    assert done["type"] == "done"
+    result = done["result"]
+    assert result["status"] == "done"
+    assert result["saved_path"] == str(saved)
+    assert result["reply"] == f"Report saved to {saved}"
+    assert saved.read_text(encoding="utf-8").startswith("# Landing Page Audit")
+    assert result["cost"]["total"]["calls"] == 4
+    assert {r["node"] for r in result["cost"]["rows"]} == {
+        "input_guard",
+        "content_guard",
+        "write_report",
+        "evaluator",
+    }
+    assert "SEO-01" in result["retrieved_rules"]
+    assert len(result["findings"]) == 6
+
+
+def test_reject_does_not_save(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    page = _page(tmp_path)
+    task_id = _start(client, path=str(page))
+    assert _wait(client, task_id)["status"] == "waiting"
+    client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": False}, headers=HEADERS
+    )
+    result = _events(client, task_id)[-1]["result"]
+    assert result["reply"] == "Report not saved."
+    assert result["saved_path"] == ""
+    assert not (tmp_path / "page_seo.report.md").exists()
+
+
+def test_resume_twice_is_409(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    task_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, task_id)
+    client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": False}, headers=HEADERS
+    )
+    _events(client, task_id)
+    again = client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": True}, headers=HEADERS
+    )
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "not_waiting"
+
+
+def test_new_audit_while_waiting_is_409(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    task_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, task_id)
+    response = client.post(
+        "/api/audit", json={"message": "audit b.html"}, headers=HEADERS
+    )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "waiting_for_answer"
+
+
+def test_last_event_id_replays_only_newer_events(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    task_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, task_id)
+    events = _events(client, task_id, stop_on_wait=True, **{"Last-Event-ID": "5"})
+    assert events[0]["seq"] == 6
+
+
+def test_out_of_scope_is_refused(make_client) -> None:
+    client, _ = make_client(guard=lambda: FakeChat(content=OUT_OF_SCOPE))
+    task_id = _start(client, message="What's the weather?")
+    result = _wait(client, task_id)
+    assert result["status"] == "done"
+    assert result["in_scope"] is False
+    assert result["reply"].startswith("I can only audit landing-page HTML files")
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "status", "code"),
+    [
+        ("missing.html", None, 404, "file_not_found"),
+        ("notes.txt", b"hello", 415, "not_html"),
+        ("huge.html", b"<p>" + b"a" * (2 * 1024 * 1024), 413, "file_too_big"),
+    ],
+)
+def test_bad_path_fails_at_once_without_model_calls(
+    make_client, tmp_path, name: str, content: bytes | None, status: int, code: str
+) -> None:
+    client, _ = make_client()
+    path = tmp_path / name
+    if content is not None:
+        path.write_bytes(content)
+    response = client.post("/api/audit", json={"path": str(path)}, headers=HEADERS)
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+    assert client.get("/api/cost").json()["total"]["calls"] == 0
+
+
+def test_missing_file_inside_message_is_task_error_404(make_client) -> None:
+    client, _ = make_client(guard=lambda: FakeChat(content=IN_SCOPE))
+    task_id = _start(client, message="audit no_such_page.html")
+    result = _wait(client, task_id)
+    assert result["status"] == "error"
+    assert result["error"]["status"] == 404
+    assert result["error"]["code"] == "file_not_found"
+    assert "check the path and try again" in result["error"]["message"]
+
+
+def _status_error(cls: type[openai.APIStatusError], status: int) -> Exception:
+    request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    return cls("err", response=httpx.Response(status, request=request), body=None)
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (lambda: _status_error(openai.AuthenticationError, 401), 401, "key_invalid"),
+        (lambda: _status_error(openai.APIStatusError, 402), 402, "no_credit"),
+        (lambda: _status_error(openai.RateLimitError, 429), 429, "rate_limit"),
+        (
+            lambda: openai.APIConnectionError(
+                request=httpx.Request("POST", "https://x")
+            ),
+            503,
+            "network",
+        ),
+        (lambda: RuntimeError("secret internals"), 500, "internal"),
+    ],
+)
+def test_model_errors_become_json_errors(
+    make_client, error: Callable[[], Exception], status: int, code: str
+) -> None:
+    client, _ = make_client(guard=lambda: FakeChat(error=error()))
+    task_id = _start(client, message="audit a.html")
+    result = _wait(client, task_id)
+    assert result["status"] == "error"
+    assert result["error"]["status"] == status
+    assert result["error"]["code"] == code
+    assert "secret internals" not in json.dumps(result)
+    events = _events(client, task_id)
+    assert [e["type"] for e in events[-2:]] == ["error", "done"]
+
+
+# --------------------------------------------------------------------------- upload
+
+
+def test_upload_audit_saves_report_next_to_copy(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    response = client.post(
+        "/api/audit/upload",
+        files={"file": ("page_seo.html", SEO_PAGE.read_bytes(), "text/html")},
+        data={"message": "focus on SEO"},
+        headers=HEADERS,
+    )
+    assert response.status_code == 202, response.text
+    copy = Path(response.json()["page_path"])
+    assert copy.parent.parent == tmp_path / "uploads"
+    assert copy.name == "page_seo.html"
+    task_id = response.json()["task_id"]
+    waiting = _wait(client, task_id)
+    assert waiting["status"] == "waiting"
+    assert waiting["message"] == f'audit "{copy}" focus on SEO'
+    client.post(f"/api/tasks/{task_id}/resume", json={"approve": True}, headers=HEADERS)
+    result = _events(client, task_id)[-1]["result"]
+    assert Path(result["saved_path"]) == copy.with_name("page_seo.report.md")
+
+
+def test_upload_name_cannot_leave_the_upload_folder(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    response = client.post(
+        "/api/audit/upload",
+        files={"file": ("../../evil.html", SEO_PAGE.read_bytes(), "text/html")},
+        headers=HEADERS,
+    )
+    assert response.status_code == 202
+    copy = Path(response.json()["page_path"]).resolve()
+    copy.relative_to((tmp_path / "uploads").resolve())
+    assert copy.name == "evil.html"
+    assert not (tmp_path / "evil.html").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "status", "code"),
+    [
+        ("shell.php", b"<?php ?>", 415, "not_html"),
+        ("page.html.exe", b"MZ", 415, "not_html"),
+        ("big.html", b"a" * (2 * 1024 * 1024 + 1), 413, "file_too_big"),
+        ("empty.html", b"   ", 400, "empty_file"),
+    ],
+)
+def test_upload_rejects_bad_files(
+    make_client, tmp_path, name: str, content: bytes, status: int, code: str
+) -> None:
+    client, _ = make_client()
+    response = client.post(
+        "/api/audit/upload",
+        files={"file": (name, content, "application/octet-stream")},
+        headers=HEADERS,
+    )
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+    assert not list(tmp_path.glob("uploads/*/*"))
+
+
+def test_upload_without_key_writes_nothing(make_client, tmp_path) -> None:
+    client, _ = make_client(api_key="")
+    response = client.post(
+        "/api/audit/upload",
+        files={"file": ("page.html", b"<html></html>", "text/html")},
+        headers=HEADERS,
+    )
+    assert response.status_code == 401
+    assert not (tmp_path / "uploads").exists()
+
+
+# --------------------------------------------------------------------------- session
+
+
+def test_models_cost_and_new_session(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    models = client.get("/api/models").json()
+    assert models["profile"] == "free"
+    assert [r["role"] for r in models["roles"]] == ["guard", "writer", "evaluator"]
+    assert models["text"].startswith("Profile: free")
+
+    task_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, task_id)
+    client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": False}, headers=HEADERS
+    )
+    _events(client, task_id)
+    cost = client.get("/api/cost").json()
+    assert cost["total"]["calls"] == 4
+    assert cost["line"].startswith("[COST] total $")
+    assert "Session: [COST]" in cost["table"]
+
+    cleared = client.post("/api/session/new", headers=HEADERS)
+    assert cleared.status_code == 200
+    assert client.get("/api/cost").json()["total"]["calls"] == 0
+    assert client.get(f"/api/tasks/{task_id}").status_code == 404
+
+
+def test_new_session_cancels_a_waiting_task(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    task_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, task_id)
+    assert client.post("/api/session/new", headers=HEADERS).status_code == 200
+    assert not (tmp_path / "page_seo.report.md").exists()
+    assert _start(client, path=str(_page(tmp_path)))  # not busy any more
+
+
+def test_summary_needs_tasks(make_client) -> None:
+    client, _ = make_client()
+    response = client.post("/api/summary", headers=HEADERS)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "no_tasks"
+
+
+def test_summary_asks_before_writing(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    task_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, task_id)
+    client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": False}, headers=HEADERS
+    )
+    _events(client, task_id)
+
+    preview = client.get("/api/summary").json()
+    assert preview["has_tasks"] is True
+    assert "Tasks: 1 (audited 1, refused 0, errors 0)" in preview["text"]
+
+    started = client.post("/api/summary", headers=HEADERS)
+    assert started.status_code == 202
+    summary_id = started.json()["task_id"]
+    waiting = _wait(client, summary_id)
+    assert waiting["status"] == "waiting"
+    assert waiting["question"].startswith("Save session summary to ")
+    assert "LP Auditor Agent - session summary" in waiting["summary"]
+    assert not list((tmp_path / "summaries").iterdir())
+
+    client.post(
+        f"/api/tasks/{summary_id}/resume", json={"approve": True}, headers=HEADERS
+    )
+    result = _events(client, summary_id)[-1]["result"]
+    saved = Path(result["saved_path"])
+    assert saved.parent == tmp_path / "summaries"
+    assert saved.read_text(encoding="utf-8").startswith("LP Auditor Agent")
+
+
+# --------------------------------------------------------------------------- RAG
+
+
+def test_rag_lists_rules_and_searches(make_client) -> None:
+    client, _ = make_client(api_key="")  # deterministic, needs no key
+    info = client.get("/api/rag").json()
+    assert info["count"] == len(info["rules"]) == 25
+    assert {"id": "SEO-01", "title": "Missing page title"}.items() <= info["rules"][
+        0
+    ].items()
+    found = client.get("/api/rag/search", params={"q": "image alt text", "k": 2}).json()
+    assert 1 <= len(found["results"]) <= 2
+    assert found["results"][0]["text"].startswith("### ")
+
+
+# --------------------------------------------------------------------------- errors
+
+
+@pytest.mark.parametrize(
+    ("text", "status", "code"),
+    [
+        ("File not found: x - check", 404, "file_not_found"),
+        ("Not an HTML file: x - give", 415, "not_html"),
+        ("File too big: 3 MB - the limit", 413, "file_too_big"),
+        ("No file path in the message", 400, "no_path"),
+        ("Something else", 500, "task_failed"),
+    ],
+)
+def test_classify_state_error(text: str, status: int, code: str) -> None:
+    error = classify_state_error(text)
+    assert (error.status, error.code, error.message) == (status, code, text)
+
+
+def test_classify_error_covers_cli_cases() -> None:
+    assert classify_error(ApiKeyError("No OpenRouter API key - add")).status == 401
+    assert classify_error(ApiKeyError("Cannot reach OpenRouter")).code == "network"
+    assert classify_error(BudgetExceededError("Cost limit reached")).status == 409
+    assert (
+        classify_error(ModelsUnavailableError("check your network")).code == "network"
+    )
+    assert classify_error(ApiError(418, "x", "y")).status == 418
+
+
+def test_session_start_failure_is_clear_json(make_client) -> None:
+    client, backend = make_client()
+
+    def broken(_: str) -> Session:
+        raise ModelsUnavailableError(
+            "Cannot read the OpenRouter model list - check your network connection"
+        )
+
+    backend._factory = broken
+    response = client.get("/api/models")
+    assert response.status_code == 503
+    assert response.json()["error"] == {
+        "code": "network",
+        "message": "Cannot read the OpenRouter model list - check your network connection",
+    }

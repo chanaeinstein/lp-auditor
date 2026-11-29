@@ -11,6 +11,11 @@ PyYAML==6.0.3
 python-dotenv==1.2.4
 httpx==0.28.1
 
+# Desktop sidecar (Track B) - agent/api.py only; agent.exe does not import it
+fastapi==0.123.0
+uvicorn==0.38.0
+python-multipart==0.0.20
+
 # Dev / build
 pytest==9.2.0
 ruff==0.17.6
