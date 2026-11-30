@@ -102,3 +102,17 @@ cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http
 ### מה נשאר / בעיות
 - **Tauri לא נבנה** - אין Rust/cargo במחשב. השלב הבא: `src-tauri` שמפעיל את השרת כ-sidecar (PyInstaller של `agent/api.py`) ופותח חלון על ה-UI.
 - לא בדקתי את ה-UI בגודל מסך של טלפון מעבר ל-CSS הרספונסיבי (פריסה של עמודה אחת מתחת ל-900px).
+
+### בניית agent.exe (סוף הלילה)
+- `scripts\build.ps1` עבר. `dist\agent.exe` הוא 39.9MB, ואין בו `fastapi`/`uvicorn` (נבדק ב-`build/agent/xref-agent.html`).
+- הרצה מתיקייה אחרת עם `help` ו-`/quit` עבדה. שים לב: ה-exe קרא את `dist\.env` הקיים, שבו `PROFILE=paid`. לא נעשתה אף קריאה למודל ולא שיניתי את הקובץ.
+
+## סיכום מצב
+| בדיקה | תוצאה |
+| --- | --- |
+| `ruff check` + `ruff format --check` | נקי |
+| `pytest` | 337 עברו (291 קודמות + 46 חדשות של ה-API) |
+| `npm test` (UI) | 12 עברו |
+| `npm run build` (tsc + vite) | עבר |
+| `agent.exe` | נבנה ורץ |
+| ביקורות אמיתיות | 4 מתוך 10, PROFILE=free, $0 |
