@@ -65,3 +65,40 @@ $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http://127.0.0
 
 ### מה נשאר / בעיות
 - אין. (הערה: `anyio` מציג DeprecationWarning מתוך `starlette.testclient`, לא מהקוד שלנו.)
+
+## שלב 2 - ממשק React (`desktop/ui/`, Vite + TypeScript)
+
+### מה נעשה
+- גרסאות (מוצמדות בדיוק ב-`package.json`): React 19.3.1, Vite 8.4.0, TypeScript 6.0.3, react-markdown 10.1.0 + remark-gfm, Vitest 5.1.2, Testing Library, jsdom 26.1.0 (jsdom 31 דורש Node 22.22, ולכן לא נבחר).
+- ממשק באנגלית עם כל הדרישות:
+  - **תיבת הודעה וכפתור Audit** (גם Ctrl+Enter), **גרירת קובץ `.html`** או "Choose file". קובץ שאינו HTML או גדול מ-2MB נדחה עוד לפני שליחה לשרת.
+  - **רשימת שלבים חיה**: כל node נדלק כשנכנסים אליו (SSE). שלב ממתין מסומן "Waiting for your answer", שלב שלא הגיעו אליו מסומן כדילוג, וסבב תיקון של ה-writer מוצג כ-`×2`.
+  - **הדוח מוצג כ-Markdown** (react-markdown, בלי `innerHTML`, כך ש-HTML מתוך הדף הנבדק לא מורץ), עם כפתור Copy Markdown.
+  - **דיאלוג שמירה (HITL)**: Save / Don't save. הדיאלוג צמוד לפינה ולא חוסם, כך שאפשר לקרוא את הדוח לפני ההחלטה. ל-summary יש דיאלוג מלא עם הטקסט.
+  - **פאנל עלות** אחרי כל משימה (סכומים + טבלה לפי node ומודל), וכפתור "Full session table" (= `/cost`).
+  - **אייקון Help (?)** שפותח מדריך קצר.
+  - **שדה API key** כשאין מפתח (או כשהמפתח נדחה). המפתח נשמר בזיכרון בלבד.
+  - **הודעות שגיאה ברורות**: כותרת לפי קוד השגיאה + ההודעה של השרת + סטטוס HTTP, והודעה מיוחדת כשהשרת לא רץ.
+  - **פאנל צד "Extensions: RAG"**: מספר החוקים ושיטת האחזור, אילו חוקים אוחזרו בביקורת האחרונה, חיפוש BM25 בבסיס החוקים, ורשימת כל החוקים. מתחתיו כרטיס Models (= `/models`).
+  - כפתורי **Session summary** (= `/summary`, עם אישור) ו-**New session** (= `/new`).
+- השרת מגיש את ה-UI הבנוי (`desktop/ui/dist`) בכתובת `/`, כך שאפשר לעבוד בדפדפן גם בלי Tauri.
+- `desktop/README.md` - הוראות הרצה באנגלית.
+
+### החלטות
+1. **ניסיתי Vitest 4 ולא נשארתי בו.** Vitest 5 נכשל בהתחלה עם "failed to find the runner". הסיבה לא הייתה הגרסה: כשה-shell מתחיל ב-`c:\` (אות קטנה) ו-Node פותר מודולים ל-`C:\`, Vitest טוען שני עותקים של עצמו. הפתרון: `scripts/vitest.mjs` מריץ את Vitest מנתיב עם אות כונן גדולה, ו-`npm test` עובר מכל shell. חזרתי ל-Vitest 5, שמותקן נקי בלי `legacy-peer-deps`.
+2. ה-UI קורא לשרת באותו origin (dev proxy או השרת שמגיש את ה-UI). לבנייה של Tauri מגדירים `VITE_API_BASE=http://127.0.0.1:8765`.
+3. הדיאלוג של שמירת דוח אינו modal כדי שהמשתמשת תוכל לגלול ולקרוא את הדוח.
+
+### איך בודקים
+```powershell
+cd desktop\ui; npm install; npm test; npm run build    # 12 בדיקות UI עם שרת ו-EventSource מדומים
+cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http://127.0.0.1:8765
+```
+- **בדיקה חיה בדפדפן** (Chrome headless שכבר מותקן, מופעל דרך DevTools Protocol): הקלדת `audit ...page_a11y.html`, השלבים נדלקו אחד אחד, הדיאלוג הופיע, נלחץ Don't save, ואז הופיעו "Report not saved.", הדוח (14 ממצאים + Security notes), צ'יפים של RAG וטבלת עלות. צילומי המסך נשארו רק בתיקייה זמנית ולא נכנסו לריפו.
+- בדיקות חיות נוספות דרך ה-API: העלאת קובץ + Don't save, שאלה מחוץ לתחום (נדחתה), summary עם Don't save, `/session/new`, חיפוש RAG.
+- **מונה ביקורות אמיתיות: 4 מתוך 10** (שלב 1: 1, שלב 2: 3; ובנוסף קריאת guard אחת לשאלה מחוץ לתחום). הכול ב-PROFILE=free, עלות $0.
+- `agent.exe` נבנה מחדש (ראה למטה) - ה-CLI לא מייבא את ה-API.
+
+### מה נשאר / בעיות
+- **Tauri לא נבנה** - אין Rust/cargo במחשב. השלב הבא: `src-tauri` שמפעיל את השרת כ-sidecar (PyInstaller של `agent/api.py`) ופותח חלון על ה-UI.
+- לא בדקתי את ה-UI בגודל מסך של טלפון מעבר ל-CSS הרספונסיבי (פריסה של עמודה אחת מתחת ל-900px).
