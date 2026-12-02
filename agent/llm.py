@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextvars
+import functools
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -136,14 +139,59 @@ def default_chat_factory(api_key: str, choice: ModelChoice) -> ChatOpenAI:
     return build_chat_model(api_key, choice.model_id, reasoning=choice.reasoning)
 
 
+# Wall-clock limit for one model call, per role. The httpx `timeout` is per read, and
+# OpenRouter keeps slow requests alive with whitespace, so a call could otherwise hang
+# for many minutes. A yes/no guard needs far less time than a report.
+ROLE_TIMEOUTS_S: dict[str, float] = {"guard": 30.0}
+DEFAULT_TIMEOUT_S = 60.0
+
+
+class ModelTimeoutError(Exception):
+    """A model call did not finish within its wall-clock limit."""
+
+    def __init__(self, model_id: str, seconds: float) -> None:
+        super().__init__(f"{model_id} did not answer within {seconds:g}s")
+        self.model_id = model_id
+        self.seconds = seconds
+
+
+def call_with_deadline[T](fn: Callable[[], T], seconds: float, model_id: str) -> T:
+    """Run fn in a daemon thread and give up after `seconds`.
+
+    A daemon thread, so an abandoned call never blocks the program from exiting; the
+    current context is copied into it so LangSmith keeps the call inside the graph run.
+    The abandoned call is not recorded: OpenRouter reports cost only in the response.
+    """
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller thread
+            outcome["error"] = exc
+
+    context = contextvars.copy_context()
+    worker = threading.Thread(target=context.run, args=(run,), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise ModelTimeoutError(model_id, seconds)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
 def should_switch_model(exc: BaseException) -> bool:
-    """Errors where another model may succeed: rate limit, credit, model/provider errors.
+    """Errors where another model may succeed: rate limit, credit, model/provider errors,
+    and a model that does not answer in time.
 
     A rejected key, a lost network or the budget fail the same way on every model.
     """
     if isinstance(exc, openai.AuthenticationError):
         return False
-    return isinstance(exc, (openai.APIStatusError, openai.APITimeoutError))
+    return isinstance(
+        exc, (openai.APIStatusError, openai.APITimeoutError, ModelTimeoutError)
+    )
 
 
 class OpenRouterLLM:
@@ -156,9 +204,15 @@ class OpenRouterLLM:
         tracker: CostTracker,
         chat_factory: ChatFactory | None = None,
         warn: Callable[[str], None] = print,
+        timeout_s: float | None = None,
     ) -> None:
         self.tracker = tracker
         self.warn = warn
+        self.timeout_s = (
+            timeout_s
+            if timeout_s is not None
+            else ROLE_TIMEOUTS_S.get(choice.role, DEFAULT_TIMEOUT_S)
+        )
         self._api_key = api_key
         self._factory = chat_factory or default_chat_factory
         self._candidates = choice.candidates()
@@ -192,8 +246,14 @@ class OpenRouterLLM:
         while True:
             self.tracker.check_budget()
             try:
-                response = self._chat.invoke(list(messages))
+                response = call_with_deadline(
+                    functools.partial(self._chat.invoke, list(messages)),
+                    self.timeout_s,
+                    self.choice.model_id,
+                )
             except Exception as exc:
+                if isinstance(exc, ModelTimeoutError):
+                    self.warn(f"[WARN] {exc}")
                 if should_switch_model(exc) and self.switch_model():
                     continue
                 raise
@@ -271,6 +331,11 @@ def describe_error(exc: BaseException) -> str:
         return "Rate limit reached (429) - wait a minute and try again"
     if isinstance(exc, openai.APIStatusError) and exc.status_code == 402:
         return "Not enough OpenRouter credit (402) - add credit or use PROFILE=free"
+    if isinstance(exc, ModelTimeoutError):
+        return (
+            f"The model did not answer within {exc.seconds:g}s "
+            "- try again, or wait a minute if the free models are busy"
+        )
     if isinstance(exc, openai.APITimeoutError):
         return "The model did not answer in time - try again"
     if isinstance(exc, openai.APIConnectionError):

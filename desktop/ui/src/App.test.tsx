@@ -84,11 +84,19 @@ function mockServer(routes: Record<string, Route>) {
   return calls;
 }
 
+// Download links the app clicks by itself (jsdom cannot navigate).
+let clicks: { href: string; download: string }[] = [];
+
 beforeEach(() => {
   vi.stubGlobal("EventSource", FakeEventSource);
+  clicks = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    clicks.push({ href: this.getAttribute("href") ?? "", download: this.download });
+  });
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   vi.unstubAllGlobals();
   FakeEventSource.last = null;
@@ -134,10 +142,15 @@ describe("App", () => {
     expect(screen.getByText("Check the request").closest("li")).toHaveClass("step-active");
 
     es.send({ type: "node_done", seq: 1, node: "input_guard" });
-    es.send({ type: "node", seq: 2, node: "confirm_save", line: "" });
+    es.send({ type: "node", seq: 2, node: "load_page", line: "" });
+    es.send({ type: "rules", seq: 3, ids: ["SEO-01"] });
+    // The RAG panel updates as soon as retrieval ran, before the Save answer.
+    expect(screen.getByText("Retrieved for the last audit")).toBeInTheDocument();
+    expect(screen.getByText("SEO-01", { selector: ".chips code" })).toBeInTheDocument();
+    es.send({ type: "node", seq: 4, node: "confirm_save", line: "" });
     es.send({
       type: "interrupt",
-      seq: 3,
+      seq: 5,
       question: "Save report to C:\\pages\\a.report.md? [Y/N]",
       report: "# Landing Page Audit: a.html\n\n### [high] SEO-01 - Missing page title",
       summary: "",
@@ -150,10 +163,10 @@ describe("App", () => {
     const resume = calls.find((c) => c.url === "/api/tasks/t1/resume")!;
     expect(JSON.parse(resume.init!.body as string)).toEqual({ approve: true });
 
-    es.send({ type: "answer", seq: 4, approved: true });
+    es.send({ type: "answer", seq: 6, approved: true });
     es.send({
       type: "done",
-      seq: 5,
+      seq: 7,
       result: {
         id: "t1",
         kind: "audit",
@@ -161,6 +174,11 @@ describe("App", () => {
         report: "# Landing Page Audit: a.html",
         reply: "Report saved to C:\\pages\\a.report.md",
         saved_path: "C:\\pages\\a.report.md",
+        source: "path",
+        outcome: "audited",
+        answer: "",
+        download_url: "/api/tasks/t1/download",
+        download_name: "a.report.md",
         retrieved_rules: ["SEO-01"],
         in_scope: true,
         error: null,
@@ -169,9 +187,129 @@ describe("App", () => {
     });
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(screen.getByText("Report saved to C:\\pages\\a.report.md")).toBeInTheDocument();
+    // A local path is saved next to the page; the download is offered, not forced.
+    expect(clicks).toHaveLength(0);
+    const links = screen.getAllByRole("link", { name: "Download a.report.md" });
+    expect(links[0]).toHaveAttribute("href", "/api/tasks/t1/download");
     expect(screen.getByText("a/writer:free")).toBeInTheDocument();
     expect(screen.getByText("SEO-01", { selector: ".chips code" })).toBeInTheDocument();
     expect(es.readyState).toBe(FakeEventSource.CLOSED);
+  });
+
+  it("answers a question as Markdown with the Context line and updates the RAG panel", async () => {
+    const calls = mockServer({
+      ...BASE,
+      "POST /api/audit": () => ({ status: 202, body: { task_id: "q1", status: "running" } }),
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Message"), {
+      target: { value: "why does alt text matter?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    await waitFor(() => expect(FakeEventSource.last?.url).toBe("/api/tasks/q1/events"));
+    const sent = calls.find((c) => c.url === "/api/audit")!;
+    expect(JSON.parse(sent.init!.body as string)).toEqual({ message: "why does alt text matter?" });
+
+    const es = FakeEventSource.last!;
+    expect(screen.getByRole("heading", { name: "Question steps" })).toBeInTheDocument();
+    es.send({ type: "node", seq: 0, node: "input_guard", line: "" });
+    es.send({ type: "node", seq: 1, node: "retrieve_rules", line: "" });
+    es.send({ type: "rules", seq: 2, ids: ["A11Y-01", "PERF-02"] });
+    es.send({ type: "node", seq: 3, node: "answer_question", line: "" });
+    es.send({
+      type: "done",
+      seq: 4,
+      result: {
+        id: "q1",
+        kind: "audit",
+        status: "done",
+        intent: "question",
+        outcome: "answered",
+        report: "",
+        reply: "...",
+        answer: "**Alt text** describes an image. Change <img src=a> to `<img alt=\"x\">` (A11Y-01).",
+        context: "Context: rules A11Y-01, PERF-02",
+        download_url: "",
+        retrieved_rules: ["A11Y-01", "PERF-02"],
+        error: null,
+        cost: COST,
+      },
+    });
+    const card = screen.getByRole("region", { name: "Answer" });
+    expect(card.querySelector("strong")).toHaveTextContent("Alt text");
+    expect(card).toHaveTextContent("Change <img src=a> to");
+    expect(screen.getByText("Context: rules A11Y-01, PERF-02")).toBeInTheDocument();
+    expect(screen.getByText("Retrieved for the last question")).toBeInTheDocument();
+    expect(screen.getByText("PERF-02", { selector: ".chips code" })).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument(); // no duplicate banner
+  });
+
+  it("downloads the report of an uploaded page after Save", async () => {
+    mockServer({
+      ...BASE,
+      "POST /api/audit/upload": () => ({
+        status: 202,
+        body: { task_id: "u1", status: "running", page_path: "C:\\Temp\\lp-auditor\\uploads\\x\\promo.html" },
+      }),
+      "POST /api/tasks/u1/resume": () => ({ body: { task_id: "u1", status: "running" } }),
+    });
+    render(<App />);
+    const box = await screen.findByLabelText("Message");
+    const file = new File(["<html></html>"], "promo.html", { type: "text/html" });
+    fireEvent.drop(box.closest("form")!, { dataTransfer: { files: [file] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Audit" }));
+    await waitFor(() => expect(FakeEventSource.last?.url).toBe("/api/tasks/u1/events"));
+    const es = FakeEventSource.last!;
+    es.send({ type: "node", seq: 0, node: "confirm_save", line: "" });
+    es.send({
+      type: "interrupt",
+      seq: 1,
+      question: "Save the report as promo.report.md (download)? [Y/N]",
+      report: "# Landing Page Audit: promo.html",
+      summary: "",
+    });
+    expect(screen.getByText(/hands the report to your browser/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    es.send({ type: "answer", seq: 2, approved: true });
+    es.send({
+      type: "done",
+      seq: 3,
+      result: {
+        id: "u1",
+        kind: "audit",
+        status: "done",
+        outcome: "audited",
+        source: "upload",
+        report: "# Landing Page Audit: promo.html",
+        reply: "Report approved - handed to the app, not written next to the page.",
+        answer: "",
+        saved_path: "",
+        download_url: "/api/tasks/u1/download",
+        download_name: "promo.report.md",
+        retrieved_rules: [],
+        error: null,
+        cost: COST,
+      },
+    });
+    expect(clicks).toEqual([{ href: "/api/tasks/u1/download", download: "promo.report.md" }]);
+  });
+
+  it("shows the elapsed time next to the running step", async () => {
+    mockServer({
+      ...BASE,
+      "POST /api/audit": () => ({ status: 202, body: { task_id: "t2", status: "running" } }),
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Message"), { target: { value: "audit C:\\a.html" } });
+    fireEvent.click(screen.getByRole("button", { name: "Audit" }));
+    await waitFor(() => expect(FakeEventSource.last?.url).toBe("/api/tasks/t2/events"));
+    const es = FakeEventSource.last!;
+    const start = Date.now() / 1000 - 3; // entered three seconds ago
+    es.send({ type: "node", seq: 0, ts: start, node: "input_guard", line: "" });
+    expect(screen.getByTestId("time-input_guard").textContent).toMatch(/^3\.\ds$/);
+    es.send({ type: "node", seq: 1, ts: start + 1.2, node: "load_page", line: "" });
+    expect(screen.getByTestId("time-input_guard")).toHaveTextContent("1.2s");
+    expect(screen.getByTestId("time-load_page")).toHaveClass("step-time-live");
   });
 
   it("shows a clear error when the file is missing", async () => {

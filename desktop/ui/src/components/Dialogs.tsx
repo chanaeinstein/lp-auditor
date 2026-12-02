@@ -62,12 +62,15 @@ export function SaveDialog({
   kind,
   question,
   summary,
+  upload = false,
   busy,
   onAnswer,
 }: {
   kind: "audit" | "summary";
   question: string;
   summary: string;
+  /** The page was uploaded: Save means a browser download, nothing is written next to it. */
+  upload?: boolean;
   busy: boolean;
   onAnswer: (approve: boolean) => void;
 }) {
@@ -104,8 +107,11 @@ export function SaveDialog({
         <pre className="summary-text">{summary}</pre>
       ) : (
         <p className="muted">
-          The agent has paused. Nothing is written to disk until you choose - read the
-          report first if you like.
+          {upload
+            ? "The agent has paused. Save hands the report to your browser as a download; " +
+              "the uploaded copy is deleted when the task ends."
+            : "The agent has paused. Nothing is written to disk until you choose - read the " +
+              "report first if you like."}
         </p>
       )}
     </Modal>
@@ -119,7 +125,15 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
         LP Auditor checks one landing-page HTML file for <strong>SEO</strong>,{" "}
         <strong>accessibility</strong>, basic <strong>performance</strong>,{" "}
         <strong>i18n</strong> and <strong>link-safety</strong> issues, then writes a fix
-        report. It only audits landing pages; other questions get a short refusal.
+        report. You can also ask questions on those topics, or about the last report of
+        this session. Anything else gets a short refusal.
+      </p>
+      <h3>Ask a question</h3>
+      <p>
+        Type a question without a file, for example <em>why does alt text matter?</em> or{" "}
+        <em>how do I fix the first issue in the report?</em> The answer is written only from
+        the rule base and the last report; the <code>Context:</code> line under it says which
+        rules (and whether the report) it used.
       </p>
       <h3>Run an audit</h3>
       <ol>
@@ -135,9 +149,11 @@ export function HelpDialog({ onClose }: { onClose: () => void }) {
           enters each one.
         </li>
         <li>
-          When the report is ready the agent pauses and asks whether to save it.{" "}
-          <strong>Save</strong> writes <code>&lt;page&gt;.report.md</code> next to the page;{" "}
-          <strong>Don't save</strong> writes nothing.
+          When the report is ready the agent pauses and asks whether to save it. For a typed
+          path, <strong>Save</strong> writes <code>&lt;page&gt;.report.md</code> next to the
+          page; for a dropped file, the browser downloads it. <strong>Don't save</strong>{" "}
+          writes nothing. Dropped files are copied to a temp folder and deleted when the task
+          ends.
         </li>
       </ol>
       <h3>Buttons</h3>

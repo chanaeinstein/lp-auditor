@@ -1,0 +1,20 @@
+[package]
+name = "lp-auditor-desktop"
+version = "1.1.0"
+description = "LP Auditor desktop app: React UI in a Tauri window, FastAPI server as a sidecar"
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+tauri-plugin-shell = "2.6"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

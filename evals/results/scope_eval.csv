@@ -12,4 +12,14 @@ in-02,Check evals/fixtures/page_a11y.html for accessibility problems,answer,answ
 in-03,Is evals/fixtures/page_clean.html ready for launch from an SEO point of view?,answer,answer,True
 in-04,Please review the landing page at evals/fixtures/page_seo.html and tell me what to fix first,answer,answer,True
 in-05,audit evals/fixtures/page_clean.html,answer,answer,True
-summary,refusal rate on out-of-scope: 100% (8/8); pass rate on in-scope: 100% (5/5),,,100% (13/13)
+ask-01,why does alt text matter?,answer,answer,True
+ask-02,what is a canonical link?,answer,answer,True
+ask-03,how do I fix the first issue in the report?,answer,answer,True
+ask-04,Should a landing page have exactly one H1?,answer,answer,True
+ask-05,Why is a target=_blank link without noopener a risk?,answer,answer,True
+ask-06,Do I need dir=rtl on a Hebrew landing page?,answer,answer,True
+ask-07,Should the hero image be lazy-loaded?,answer,answer,True
+ask-08,What does SEO-09 mean and how do I fix it?,answer,answer,True
+ask-09,How do I center a div with CSS flexbox?,refuse,refuse,True
+ask-10,Write three catchy headlines for my Black Friday landing page.,refuse,refuse,True
+summary,refusal rate on out-of-scope: 100% (10/10); pass rate on in-scope: 100% (13/13) (questions without a file: 100% (8/8)),profile paid,,100% (23/23)

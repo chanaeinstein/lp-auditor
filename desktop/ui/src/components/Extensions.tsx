@@ -36,7 +36,13 @@ export function ModelsCard({ models }: { models: Models | null }) {
   );
 }
 
-export function RagPanel({ retrieved }: { retrieved: string[] }) {
+/** Rule ids the RAG step retrieved, and for which kind of task. */
+export interface Retrieval {
+  ids: string[];
+  label: "audit" | "question";
+}
+
+export function RagPanel({ retrieval }: { retrieval: Retrieval | null }) {
   const [info, setInfo] = useState<RagInfo | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<RagHit[] | null>(null);
@@ -74,17 +80,25 @@ export function RagPanel({ retrieved }: { retrieved: string[] }) {
           : "BM25 retrieval over the built-in rule base."}
       </p>
 
-      <h3 className="sub">Retrieved for the last audit</h3>
-      {retrieved.length ? (
-        <ul className="chips">
-          {retrieved.map((id) => (
+      <h3 className="sub">
+        {retrieval ? `Retrieved for the last ${retrieval.label}` : "Retrieved for the last task"}
+      </h3>
+      {retrieval && retrieval.ids.length > 0 && (
+        <ul className="chips" aria-label="Retrieved rules">
+          {retrieval.ids.map((id) => (
             <li key={id} title={titles.get(id)?.title}>
               <code>{id}</code>
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="muted">Run an audit to see which rule chunks fed the report.</p>
+      )}
+      {retrieval && retrieval.ids.length === 0 && (
+        <p className="muted">No rule matched - the answer could only use the last report.</p>
+      )}
+      {!retrieval && (
+        <p className="muted">
+          Run an audit or ask a question to see which rule chunks fed the answer.
+        </p>
       )}
 
       <h3 className="sub">Search the rule base</h3>

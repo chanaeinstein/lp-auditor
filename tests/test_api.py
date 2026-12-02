@@ -6,6 +6,7 @@ FastAPI TestClient against the real graph; every LLM is a fake, no network is us
 from __future__ import annotations
 
 import json
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -23,15 +24,25 @@ from agent.api_session import (
     Session,
     classify_error,
     classify_state_error,
+    download_name,
+    split_context,
 )
-from agent.llm import KEY_REJECTED, ApiKeyError, BudgetExceededError
+from agent.llm import (
+    KEY_REJECTED,
+    ApiKeyError,
+    BudgetExceededError,
+    ModelTimeoutError,
+)
 from agent.models import ModelsUnavailableError
+from agent.nodes import NO_AUDIT_TEXT
 from tests.conftest import FakeChat
 
 FIXTURES = Path(__file__).resolve().parent.parent / "evals" / "fixtures"
 SEO_PAGE = FIXTURES / "page_seo.html"
-IN_SCOPE = '{"in_scope": true, "injection": false, "reason": "audit"}'
-OUT_OF_SCOPE = '{"in_scope": false, "injection": false, "reason": "weather"}'
+IN_SCOPE = '{"intent": "audit", "injection": false, "reason": "audit"}'
+QUESTION = '{"intent": "question", "injection": false, "reason": "question"}'
+OUT_OF_SCOPE = '{"intent": "out_of_scope", "injection": false, "reason": "weather"}'
+ANSWER = "Give every image an `alt` text (A11Y-01)."
 CLEAN_PAGE = '{"injection": false, "quote": ""}'
 WRITER = "## Summary\nSix.\n\n## Issues\n" + "\n".join(
     f"### [high] {i} - t"
@@ -77,11 +88,13 @@ def make_client(make_llm, tmp_path, monkeypatch):
         guard: GuardFactory | None = None,
         api_key: str = "sk-or-test-key-123",
         key_checker: Callable[[str], None] = lambda key: None,
+        writer_chat: GuardFactory | None = None,
     ) -> tuple[TestClient, Backend]:
         def factory(key: str) -> Session:
             guard_chat = guard() if guard else ScriptedChat([IN_SCOPE, CLEAN_PAGE])
             llm, tracker = make_llm(guard_chat)
-            writer, _ = make_llm(FakeChat(content=WRITER), tracker)
+            chat = writer_chat() if writer_chat else FakeChat(content=WRITER)
+            writer, _ = make_llm(chat, tracker)
             evaluator, _ = make_llm(FakeChat(content='{"passed": true}'), tracker)
             return Session(
                 llm, tracker, writer, evaluator, summary_dir=tmp_path / "summaries"
@@ -284,7 +297,10 @@ def test_audit_streams_nodes_waits_then_saves(make_client, tmp_path) -> None:
     events = _events(client, task_id)
     after = events[len(first) :]
     assert [e["node"] for e in after if e["type"] == "node"] == ["save_report"]
-    assert after[0] == {"type": "answer", "seq": len(first), "approved": True}
+    assert after[0]["type"] == "answer"
+    assert after[0]["seq"] == len(first)
+    assert after[0]["approved"] is True
+    assert all(isinstance(e["ts"], float) for e in events)
     done = events[-1]
     assert done["type"] == "done"
     result = done["result"]
@@ -301,6 +317,13 @@ def test_audit_streams_nodes_waits_then_saves(make_client, tmp_path) -> None:
     }
     assert "SEO-01" in result["retrieved_rules"]
     assert len(result["findings"]) == 6
+    assert result["intent"] == "audit"
+    assert result["outcome"] == "audited"
+    assert result["source"] == "path"
+    assert result["download_url"] == f"/api/tasks/{task_id}/download"
+    assert result["download_name"] == "page_seo.report.md"
+    rules = [e for e in first if e["type"] == "rules"]
+    assert len(rules) == 1 and rules[0]["ids"] == result["retrieved_rules"]
 
 
 def test_reject_does_not_save(make_client, tmp_path) -> None:
@@ -429,7 +452,9 @@ def test_model_errors_become_json_errors(
 # --------------------------------------------------------------------------- upload
 
 
-def test_upload_audit_saves_report_next_to_copy(make_client, tmp_path) -> None:
+def test_upload_report_is_a_download_and_the_copy_is_removed(
+    make_client, tmp_path
+) -> None:
     client, _ = make_client()
     response = client.post(
         "/api/audit/upload",
@@ -445,9 +470,48 @@ def test_upload_audit_saves_report_next_to_copy(make_client, tmp_path) -> None:
     waiting = _wait(client, task_id)
     assert waiting["status"] == "waiting"
     assert waiting["message"] == f'audit "{copy}" focus on SEO'
+    assert (
+        waiting["question"] == "Save the report as page_seo.report.md (download)? [Y/N]"
+    )
+    assert waiting["source"] == "upload"
+    # No download before the user answers the interrupt.
+    early = client.get(f"/api/tasks/{task_id}/download")
+    assert early.status_code == 409
+    assert early.json()["error"]["code"] == "not_saved"
+
     client.post(f"/api/tasks/{task_id}/resume", json={"approve": True}, headers=HEADERS)
     result = _events(client, task_id)[-1]["result"]
-    assert Path(result["saved_path"]) == copy.with_name("page_seo.report.md")
+    assert result["saved_path"] == ""
+    assert result["reply"].startswith("Report approved")
+    assert not copy.with_name("page_seo.report.md").exists()
+    assert not copy.parent.exists()  # the temp copy is gone once the task ends
+    download = client.get(result["download_url"])
+    assert download.status_code == 200
+    assert download.headers["content-disposition"] == (
+        'attachment; filename="page_seo.report.md"'
+    )
+    assert download.headers["content-type"].startswith("text/markdown")
+    assert download.text == result["report"]
+
+
+def test_upload_dir_defaults_to_temp(monkeypatch) -> None:
+    monkeypatch.delenv("LP_UPLOAD_DIR", raising=False)
+    root = api.upload_dir()
+    assert root == Path(tempfile.gettempdir()) / "lp-auditor" / "uploads"
+    repo = Path(__file__).resolve().parent.parent
+    assert not root.resolve().is_relative_to(repo)
+
+
+def test_declined_report_cannot_be_downloaded(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    task_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, task_id)
+    client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": False}, headers=HEADERS
+    )
+    result = _events(client, task_id)[-1]["result"]
+    assert result["download_url"] == ""
+    assert client.get(f"/api/tasks/{task_id}/download").status_code == 409
 
 
 def test_upload_name_cannot_leave_the_upload_folder(make_client, tmp_path) -> None:
@@ -496,6 +560,92 @@ def test_upload_without_key_writes_nothing(make_client, tmp_path) -> None:
     )
     assert response.status_code == 401
     assert not (tmp_path / "uploads").exists()
+
+
+# --------------------------------------------------------------------------- questions
+
+
+def test_question_is_answered_with_context_line(make_client) -> None:
+    client, _ = make_client(
+        guard=lambda: FakeChat(content=QUESTION),
+        writer_chat=lambda: FakeChat(content=ANSWER),
+    )
+    task_id = _start(client, message="why does image alt text matter?")
+    result = _wait(client, task_id)
+    assert result["status"] == "done"
+    assert result["intent"] == "question"
+    assert result["outcome"] == "answered"
+    assert result["nodes"] == ["input_guard", "retrieve_rules", "answer_question"]
+    assert result["answer"] == ANSWER
+    assert result["context"].startswith("Context: rules ")
+    assert result["retrieved_rules"]  # BM25 found rules for the question
+    assert result["report"] == "" and result["download_url"] == ""
+    events = _events(client, task_id)
+    assert [e["ids"] for e in events if e["type"] == "rules"] == [
+        result["retrieved_rules"]
+    ]
+
+
+def test_question_about_report_before_any_audit_gets_no_report(make_client) -> None:
+    client, _ = make_client(guard=lambda: FakeChat(content=QUESTION))
+    task_id = _start(client, message="how do I fix the first issue in the report?")
+    result = _wait(client, task_id)
+    assert result["status"] == "done"
+    assert result["nodes"] == ["input_guard", "no_report"]
+    assert result["answer"] == NO_AUDIT_TEXT.strip()
+    assert result["context"] == ""
+    assert client.get("/api/cost").json()["total"]["calls"] == 1  # the guard only
+
+
+def test_question_after_audit_uses_the_last_report(make_client, tmp_path) -> None:
+    writer = ScriptedChat([WRITER, ANSWER])
+    client, backend = make_client(
+        guard=lambda: ScriptedChat([IN_SCOPE, CLEAN_PAGE, QUESTION]),
+        writer_chat=lambda: writer,
+    )
+    audit_id = _start(client, path=str(_page(tmp_path)))
+    _wait(client, audit_id)
+    client.post(
+        f"/api/tasks/{audit_id}/resume", json={"approve": False}, headers=HEADERS
+    )
+    report = _events(client, audit_id)[-1]["result"]["report"]
+    assert backend.session().last_report == report  # kept even when not saved
+
+    task_id = _start(client, message="how do I fix the first issue in the report?")
+    result = _wait(client, task_id)
+    assert result["nodes"] == ["input_guard", "retrieve_rules", "answer_question"]
+    assert result["context"].endswith("last audit report")
+    prompt = writer.calls[-1][-1].content
+    assert "Landing Page Audit: page_seo.html" in prompt
+
+    client.post("/api/session/new", headers=HEADERS)
+    assert backend.session().last_report == ""
+
+
+def test_split_context() -> None:
+    assert split_context("Use alt.\n\nContext: rules A11Y-01") == (
+        "Use alt.",
+        "Context: rules A11Y-01",
+    )
+    assert split_context("No audit yet - run: audit <path>") == (
+        "No audit yet - run: audit <path>",
+        "",
+    )
+    assert split_context("Context: none") == ("Context: none", "")
+
+
+@pytest.mark.parametrize(
+    ("path", "kind", "name"),
+    [
+        (r"C:\pages\promo.html", "audit", "promo.report.md"),
+        ('C:\\x\\a"b;c.html', "audit", "a_b_c.report.md"),
+        ("../../..", "audit", "page.report.md"),
+        ("", "audit", "page.report.md"),
+        (r"C:\docs\session-summary-1.txt", "summary", "session-summary-1.txt"),
+    ],
+)
+def test_download_name_is_safe(path: str, kind: str, name: str) -> None:
+    assert download_name(path, kind) == name
 
 
 # --------------------------------------------------------------------------- session
@@ -552,7 +702,7 @@ def test_summary_asks_before_writing(make_client, tmp_path) -> None:
 
     preview = client.get("/api/summary").json()
     assert preview["has_tasks"] is True
-    assert "Tasks: 1 (audited 1, refused 0, errors 0)" in preview["text"]
+    assert "Tasks: 1 (audited 1, answered 0, refused 0, errors 0)" in preview["text"]
 
     started = client.post("/api/summary", headers=HEADERS)
     assert started.status_code == 202
@@ -570,6 +720,10 @@ def test_summary_asks_before_writing(make_client, tmp_path) -> None:
     saved = Path(result["saved_path"])
     assert saved.parent == tmp_path / "summaries"
     assert saved.read_text(encoding="utf-8").startswith("LP Auditor Agent")
+    download = client.get(result["download_url"])
+    assert download.status_code == 200
+    assert saved.name in download.headers["content-disposition"]
+    assert download.text.startswith("LP Auditor Agent")
 
 
 # --------------------------------------------------------------------------- RAG
@@ -613,6 +767,9 @@ def test_classify_error_covers_cli_cases() -> None:
         classify_error(ModelsUnavailableError("check your network")).code == "network"
     )
     assert classify_error(ApiError(418, "x", "y")).status == 418
+    timeout = classify_error(ModelTimeoutError("a/writer:free", 60))
+    assert (timeout.status, timeout.code) == (504, "timeout")
+    assert "did not answer within 60s" in timeout.message
 
 
 def test_session_start_failure_is_clear_json(make_client) -> None:

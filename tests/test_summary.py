@@ -50,7 +50,7 @@ def test_summary_yes_saves_file(make_llm, tmp_path: Path) -> None:
     saved = (tmp_path / SUMMARY_FILE).read_text(encoding="utf-8")
     assert "LP Auditor Agent - session summary" in saved
     assert "Created: 2026-11-29 21:05:09" in saved
-    assert "Tasks: 1 (audited 1, refused 0, errors 0)" in saved
+    assert "Tasks: 1 (audited 1, answered 0, refused 0, errors 0)" in saved
     assert "audited page_seo.html - Score 18/24 | Issues 6" in saved
     assert "Rule ids: SEO-01" in saved
     assert "Report: not saved" in saved
@@ -88,7 +88,7 @@ def test_summary_lists_refused_and_errors(make_llm, tmp_path: Path) -> None:
     )
     app.summary(now=NOW)
     saved = (tmp_path / SUMMARY_FILE).read_text(encoding="utf-8")
-    assert "Tasks: 2 (audited 0, refused 1, errors 1)" in saved
+    assert "Tasks: 2 (audited 0, answered 0, refused 1, errors 1)" in saved
     assert "Result: refused" in saved
     assert "Result: error - boom" in saved
 

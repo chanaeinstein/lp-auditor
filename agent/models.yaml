@@ -8,7 +8,6 @@
 # reasoning (optional): sent as-is in OpenRouter's `reasoning` request field.
 #   The guards turn it off: a yes/no classification does not need a long chain of
 #   thought, and with it on the guard spent 800-2200 output tokens per call instead of ~35.
-# Free writers: gemma is last because its free endpoint is throttled upstream (429).
 
 base_url: https://openrouter.ai/api/v1
 
@@ -26,12 +25,16 @@ profiles:
       - id: google/gemma-4-31b-it:free
         theoretical_price_from: google/gemma-4-31b-it
         reasoning: {enabled: false}
+    # Three families, none nvidia (the evaluator family), so a 429 on one provider
+    # falls back to another. Checked 2026-12-02: particle-1:free is no longer listed.
+    # ernie and flint have no paid twin on OpenRouter, so their theoretical cost is 0.
+    # liquid/lfm-3-1.7b:free is left out: 1.7B is too small for the report, and its
+    # listing says prompts may be retained.
     writer:
-      - id: particle-ai/particle-1:free
-        theoretical_price_from: particle-ai/particle-1
       - id: baidu/ernie-5.5-flash-preview:free
       - id: google/gemma-4-31b-it:free
         theoretical_price_from: google/gemma-4-31b-it
+      - id: recursive/flint-v1.0:free
     evaluator:
       - id: nvidia/nemotron-3-ultra-550b-a55b:free
         theoretical_price_from: nvidia/nemotron-3-ultra-550b-a55b

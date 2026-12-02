@@ -1,0 +1,19 @@
+{
+  "name": "lp-auditor-desktop",
+  "private": true,
+  "version": "1.1.0",
+  "description": "Tauri shell for the LP Auditor desktop app. The UI lives in ../ui, the server is the PyInstaller sidecar built by scripts/build_server.ps1.",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "ui:build": "npm --prefix ../ui run build",
+    "icon": "tauri icon app-icon.png",
+    "dev": "tauri dev",
+    "build": "npm run ui:build && tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

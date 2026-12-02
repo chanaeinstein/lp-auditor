@@ -29,9 +29,20 @@ For UI development, run `python -m agent.api` and `npm run dev` in `desktop/ui`
 | `OPENROUTER_API_KEY` | - | If missing, the UI asks for a key (kept in memory only) |
 | `PROFILE`, `MAX_COST_USD` | `free`, `0.50` | Same as the CLI |
 | `LP_API_PORT` | `8765` | Sidecar port (always bound to 127.0.0.1) |
-| `LP_UPLOAD_DIR` | `uploads/` next to the app | Where dropped files are copied |
-| `LP_UI_DIR` | `desktop/ui/dist` | Built UI to serve at `/` |
+| `LP_UPLOAD_DIR` | `%TEMP%\lp-auditor\uploads` | Where dropped files are copied (one random folder each, deleted when the task ends) |
+| `LP_SUMMARY_DIR` | `Documents\LP Auditor` | Where the session summary is saved after approval |
+| `LP_UI_DIR` | `desktop/ui/dist` (or inside the server exe) | Built UI to serve at `/` |
 | `LP_DEBUG` | off | `1` writes tracebacks to `agent.log` |
+| `LP_EXIT_ON_STDIN_EOF` | off | `1` (set by Tauri) stops the server when its stdin closes |
+
+## Saving reports
+
+Save is the graph's `interrupt()`: nothing is written before the user clicks it.
+
+- A page given by path: `<page>.report.md` is written next to the page (as in the CLI); a
+  download link is offered too.
+- A dropped page: nothing is written; the browser downloads `<page>.report.md` from
+  `GET /api/tasks/{id}/download`, which serves the approved text from memory (409 before Save).
 
 ## Tests
 
@@ -40,8 +51,20 @@ For UI development, run `python -m agent.api` and `npm run dev` in `desktop/ui`
 cd desktop\ui; npm test                               # UI, fake server
 ```
 
-## Tauri
+## Tauri (desktop/tauri)
 
-Not built yet: Rust/cargo is not installed on the development machine. The UI reads
-`VITE_API_BASE` (for example `http://127.0.0.1:8765`) so it can run inside a Tauri
-window, and the sidecar already allows the Tauri origins in CORS.
+- `src-tauri/` - Tauri v2 app: `tauri.conf.json`, `src/main.rs` (starts the server sidecar
+  with `LP_EXIT_ON_STDIN_EOF=1`, kills it on exit), icons, capabilities.
+- `scripts/build_server.ps1` - builds `dist/lp-auditor-server.exe` (PyInstaller, UI bundled)
+  and copies it to `src-tauri/binaries/lp-auditor-server-<target triple>.exe`.
+- Inside the Tauri window the UI talks to `http://127.0.0.1:8765` (see `src/api.ts`).
+- CI: `.github/workflows/desktop-build.yml` builds the NSIS installer on `windows-latest`
+  and uploads it as the artifact `lp-auditor-desktop-windows`.
+
+Local build (needs Rust + Visual Studio Build Tools with "Desktop development with C++"):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_server.ps1
+cd desktop\tauri; npm ci; npx tauri build
+# installer: desktop\tauri\src-tauri\target\release\bundle\nsis\LP Auditor_1.1.0_x64-setup.exe
+```

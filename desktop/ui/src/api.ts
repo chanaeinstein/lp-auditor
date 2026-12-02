@@ -1,7 +1,18 @@
 // Client for the FastAPI sidecar (agent/api.py).
 // In dev and when the sidecar serves the built UI, the API is on the same origin.
-// The Tauri build sets VITE_API_BASE=http://127.0.0.1:8765.
-export const API_BASE: string = import.meta.env.VITE_API_BASE ?? "";
+// Inside the Tauri window the page comes from tauri://localhost (or http(s)://tauri.localhost
+// on Windows), so the API is the sidecar on its fixed local port. VITE_API_BASE overrides both.
+export const SIDECAR_URL = "http://127.0.0.1:8765";
+
+export function apiBaseFor(location: { protocol: string; hostname: string }): string {
+  return location.protocol === "tauri:" || location.hostname === "tauri.localhost"
+    ? SIDECAR_URL
+    : "";
+}
+
+export const API_BASE: string =
+  import.meta.env.VITE_API_BASE ??
+  (typeof window === "undefined" ? "" : apiBaseFor(window.location));
 
 // Every request that changes something carries this header (the server rejects it otherwise).
 const CLIENT_HEADER = { "X-LP-Auditor": "1" };
@@ -59,15 +70,27 @@ export interface Finding {
 
 export interface TaskResult {
   id: string;
+  /** "audit" for every agent task (an audit or a question); "summary" for /summary. */
   kind: "audit" | "summary";
   message: string;
   status: "running" | "waiting" | "done" | "error" | "cancelled";
+  /** What input_guard decided: audit | question | out_of_scope (empty before it ran). */
+  intent: string;
+  /** Set when the task ends: audited | answered | refused | error. */
+  outcome: string;
+  nodes: string[];
+  /** "path" (local file), "upload" (dropped file) or "" (no page). */
+  source: string;
   question: string;
   report: string;
   summary: string;
   reply: string;
+  answer: string;
+  context: string;
   page_path: string;
   saved_path: string;
+  download_url: string;
+  download_name: string;
   findings: Finding[];
   retrieved_rules: string[];
   in_scope: boolean | null;
@@ -105,22 +128,29 @@ export interface RagHit {
   text: string;
 }
 
-export type TaskEvent =
-  | { type: "node"; seq: number; node: string; line: string }
-  | { type: "node_done"; seq: number; node: string }
-  | { type: "log"; seq: number; text: string }
-  | { type: "warn"; seq: number; text: string }
-  | { type: "report"; seq: number; markdown: string }
-  | { type: "interrupt"; seq: number; question: string; report: string; summary: string }
-  | { type: "answer"; seq: number; approved: boolean }
-  | { type: "error"; seq: number; error: ApiErrorBody }
-  | { type: "done"; seq: number; result: TaskResult };
+// Every event carries seq (its index) and ts (server time in seconds).
+type EventBase = { seq: number; ts?: number };
+
+export type TaskEvent = EventBase &
+  (
+    | { type: "node"; node: string; line: string }
+    | { type: "node_done"; node: string }
+    | { type: "log"; text: string }
+    | { type: "warn"; text: string }
+    | { type: "rules"; ids: string[] }
+    | { type: "report"; markdown: string }
+    | { type: "interrupt"; question: string; report: string; summary: string }
+    | { type: "answer"; approved: boolean }
+    | { type: "error"; error: ApiErrorBody }
+    | { type: "done"; result: TaskResult }
+  );
 
 export const EVENT_TYPES: TaskEvent["type"][] = [
   "node",
   "node_done",
   "log",
   "warn",
+  "rules",
   "report",
   "interrupt",
   "answer",
@@ -183,7 +213,8 @@ export const api = {
   models: () => request<Models>("/api/models"),
   cost: () => request<Cost>("/api/cost"),
   newSession: () => post<{ message: string }>("/api/session/new"),
-  audit: (message: string) => post<Started>("/api/audit", { message }),
+  /** An audit or a question: the agent's input guard decides which. */
+  send: (message: string) => post<Started>("/api/audit", { message }),
   upload: (file: File, message: string) => {
     const form = new FormData();
     form.append("file", file);
@@ -203,6 +234,22 @@ export const api = {
   ragSearch: (q: string) =>
     request<{ query: string; results: RagHit[] }>(`/api/rag/search?q=${encodeURIComponent(q)}&k=3`),
 };
+
+/** Absolute URL of a server path (used for the report download link). */
+export function apiUrl(path: string): string {
+  return API_BASE + path;
+}
+
+/** Start a browser download of an approved report or summary. */
+export function startDownload(url: string, name: string): void {
+  const link = document.createElement("a");
+  link.href = apiUrl(url);
+  link.download = name;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
 
 /** Follow a task's Server-Sent Events. Returns a function that stops listening. */
 export function followTask(

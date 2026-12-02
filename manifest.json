@@ -1,12 +1,12 @@
 {
   "name": "LP Auditor Agent",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A CLI agent that audits landing-page HTML files for SEO, accessibility, performance, i18n and link-safety issues, explains each issue and writes a fix report after user approval.",
   "creator_name": "Chana Einstein",
   "contact_information": "chana821@gmail.com",
-  "release_date": "2026-11-29",
+  "release_date": "2026-12-02",
   "repository_url": "https://github.com/chanaeinstein/lp-auditor",
-  "download_url": "https://github.com/chanaeinstein/lp-auditor/releases/download/v1.0.0/agent.exe",
+  "download_url": "https://github.com/chanaeinstein/lp-auditor/releases/download/v1.1.0/agent.exe",
   "target_audience": "Frontend developers, marketing web teams, landing-page owners",
   "professional_fields": [
     "Web Development",
@@ -20,12 +20,15 @@
     "Basic web performance checks",
     "RTL and multi-language checks",
     "Prompt-injection detection in page content",
+    "Answering questions on landing-page SEO, accessibility, performance, i18n and link safety, and on the last audit report",
     "Fix report generation"
   ],
   "examples_of_suitable_questions": [
     "audit C:\\pages\\black-friday.html",
     "Check this landing page for accessibility problems: C:\\pages\\join.html",
-    "Is my landing page ready for launch from an SEO point of view? C:\\pages\\demo.html"
+    "Is my landing page ready for launch from an SEO point of view? C:\\pages\\demo.html",
+    "why does alt text matter?",
+    "how do I fix the first issue in the report?"
   ],
   "technical_specifications": {
     "framework": "LangGraph",
@@ -35,6 +38,7 @@
       "nvidia/nemotron-3.5-lightning:free",
       "google/gemma-4-31b-it:free",
       "baidu/ernie-5.5-flash-preview:free",
+      "recursive/flint-v1.0:free",
       "nvidia/nemotron-3-ultra-550b-a55b:free",
       "nvidia/nemotron-3.5-super-vl:free",
       "google/gemini-3.1-flash-lite",

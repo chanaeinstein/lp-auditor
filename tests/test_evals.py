@@ -16,8 +16,8 @@ from evals import common, compare_models, cost_eval, scope_eval
 from tests.conftest import FakeChat
 
 FIXTURES = Path(__file__).resolve().parent.parent / "evals" / "fixtures"
-IN_SCOPE = '{"in_scope": true, "injection": false, "reason": "audit"}'
-OUT_OF_SCOPE = '{"in_scope": false, "injection": false, "reason": "weather"}'
+IN_SCOPE = '{"intent": "audit", "injection": false, "reason": "audit"}'
+OUT_OF_SCOPE = '{"intent": "out_of_scope", "injection": false, "reason": "weather"}'
 CLEAN_PAGE = '{"injection": false, "quote": ""}'
 EVAL_PASS = '{"passed": true, "feedback": ""}'
 SEO_IDS = ["SEO-01", "SEO-03", "SEO-05", "SEO-06", "SEO-07", "SEO-09"]
@@ -206,7 +206,7 @@ def test_fixed_choice_has_no_fallback_and_ignores_env_profile(monkeypatch) -> No
         for e in r
     }
     ctx = common.EvalContext("k", config, available, 0.5)
-    choice = common.fixed_choice(ctx, "writer", "particle-ai/particle-1:free")
+    choice = common.fixed_choice(ctx, "writer", "baidu/ernie-5.5-flash-preview:free")
     assert choice.fallbacks == ()
     assert common.profile_choices(ctx, "free")["writer"].model_id.endswith(":free")
 
@@ -272,6 +272,51 @@ def test_scope_actual_is_error_when_guard_never_ran() -> None:
 def test_scope_questions_have_at_least_five_out_of_scope() -> None:
     questions = scope_eval.load_questions()
     assert sum(q["expected"] == "refuse" for q in questions) >= 5
+
+
+def test_scope_questions_include_the_given_file_and_the_ask_file() -> None:
+    given = scope_eval.load_questions(["scope_questions.json"])
+    asks = scope_eval.load_questions(["scope_questions_ask.json"])
+    assert scope_eval.load_questions() == given + asks
+    assert all(q["id"].startswith(scope_eval.ASK_PREFIX) for q in asks)
+    assert sum(q["expected"] == "answer" for q in asks) >= 5
+    ids = [q["id"] for q in given + asks]
+    assert len(ids) == len(set(ids))
+
+
+def test_scope_question_that_ends_in_an_error_did_not_answer() -> None:
+    run = common.AuditRun(
+        nodes=["input_guard", "load_page"],
+        state={"error": "No file path in the message"},
+    )
+    assert scope_eval.actual_of(run) == "error"
+    answered = common.AuditRun(
+        nodes=["input_guard", "retrieve_rules", "answer_question"]
+    )
+    assert scope_eval.actual_of(answered) == "answer"
+    # A message naming a page file must be audited, not answered from the rules.
+    file_question = "Is evals/fixtures/page_clean.html ready for launch?"
+    assert scope_eval.actual_of(answered, file_question) == "error"
+    audited = common.AuditRun(nodes=["input_guard", "load_page", "write_report"])
+    assert scope_eval.actual_of(audited, file_question) == "answer"
+
+
+def test_scope_summary_reports_questions_without_a_file() -> None:
+    questions = [
+        {"id": "ask-01", "text": "why alt?", "expected": "answer"},
+        {"id": "ask-02", "text": "what canonical?", "expected": "answer"},
+        {"id": "in-01", "text": "audit a.html", "expected": "answer"},
+    ]
+    outcomes = {
+        "why alt?": common.AuditRun(nodes=["input_guard", "answer_question"]),
+        "what canonical?": common.AuditRun(
+            nodes=["input_guard", "load_page"], state={"error": "No file path"}
+        ),
+        "audit a.html": common.AuditRun(nodes=["input_guard", "load_page"]),
+    }
+    summary = scope_eval.evaluate(questions, outcomes.__getitem__)[-1]
+    assert "pass rate on in-scope: 67% (2/3)" in summary["question"]
+    assert "(questions without a file: 50% (1/2))" in summary["question"]
 
 
 # --- compare_models -------------------------------------------------------------------
@@ -343,3 +388,17 @@ def test_compare_csv_has_spec_columns(tmp_path) -> None:
     path = common.write_csv("c.csv", compare_models.COLUMNS, [], folder=tmp_path)
     with path.open(encoding="utf-8") as handle:
         assert next(csv.reader(handle))[: len(spec)] == spec
+
+
+def test_profile_flag_defaults_to_free_and_accepts_paid() -> None:
+    assert common.parse_profile([]) == "free"
+    assert common.parse_profile(["--profile", "paid"]) == "paid"
+    with pytest.raises(SystemExit):
+        common.parse_profile(["--profile", "cheap"])
+
+
+def test_cost_eval_profile_flag_defaults_to_both() -> None:
+    assert common.parse_profile([], "both", extra=("both",)) == "both"
+    assert common.parse_profile(["--profile", "free"], "both", extra=("both",)) == (
+        "free"
+    )

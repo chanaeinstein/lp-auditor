@@ -51,8 +51,8 @@ def test_empty_line_is_ignored(make_llm) -> None:
 SEO_PAGE = (
     Path(__file__).resolve().parent.parent / "evals" / "fixtures" / "page_seo.html"
 )
-IN_SCOPE = '{"in_scope": true, "injection": false, "reason": "audit"}'
-OUT_OF_SCOPE = '{"in_scope": false, "injection": false, "reason": "weather"}'
+IN_SCOPE = '{"intent": "audit", "injection": false, "reason": "audit"}'
+OUT_OF_SCOPE = '{"intent": "out_of_scope", "injection": false, "reason": "weather"}'
 
 
 class ScriptedChat(FakeChat):
@@ -111,7 +111,9 @@ def test_audit_stops_at_yn_then_saves(make_llm, tmp_path) -> None:
         "save_report",
     ):
         assert out.count(f"[INFO] Entering Node: {node}") == 1
-    assert out.count("# Landing Page Audit: page_seo.html") == 1
+    # The report is rendered as Markdown: the heading shows without its "#".
+    assert out.count("Landing Page Audit: page_seo.html") == 1
+    assert "# Landing Page Audit" not in out
     assert "Score: 18/24 | Issues: 6 (high 1, medium 3, low 2)" in out
     saved = tmp_path / "page_seo.report.md"
     assert questions == [f"Save report to {saved}? [Y/N] "] * 2

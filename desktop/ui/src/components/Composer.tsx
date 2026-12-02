@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { guessMode } from "../taskState";
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -65,7 +66,7 @@ export function Composer({
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
-      aria-label="New audit"
+      aria-label="New audit or question"
     >
       <label htmlFor="message" className="visually-hidden">
         Message
@@ -76,7 +77,7 @@ export function Composer({
         placeholder={
           file
             ? "Optional: what should the audit focus on?"
-            : "audit C:\\pages\\landing.html - or drop an .html file here"
+            : "audit C:\\pages\\landing.html, drop an .html file here, or ask: why does alt text matter?"
         }
         value={message}
         disabled={disabled}
@@ -118,7 +119,8 @@ export function Composer({
           <span className="hint">.html / .htm, up to 2 MB · Ctrl+Enter to send</span>
         </div>
         <button type="submit" className="btn btn-primary" disabled={!canSend}>
-          Audit
+          {/* Only a label: the agent's input guard decides what the message is. */}
+          {!message.trim() || guessMode(message, file !== null) === "audit" ? "Audit" : "Ask"}
         </button>
       </div>
       {dragging && (

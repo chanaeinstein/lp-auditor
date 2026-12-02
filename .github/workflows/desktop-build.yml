@@ -1,0 +1,91 @@
+# Builds the LP Auditor desktop app (Track B) on a Windows runner:
+# FastAPI server -> PyInstaller sidecar, React UI -> Vite, Tauri shell -> NSIS installer.
+# The installer is uploaded as a workflow artifact. No secrets are used: unit tests mock
+# every model call and the build never talks to OpenRouter.
+name: desktop-build
+
+on:
+  push:
+    branches: [feature/desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            desktop/ui/package-lock.json
+            desktop/tauri/package-lock.json
+
+      - name: Install Python dependencies
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --upgrade pip
+          .venv\Scripts\pip install -r requirements.txt
+
+      - name: Install UI dependencies
+        working-directory: desktop/ui
+        run: npm ci --no-fund --no-audit
+
+      - name: Test (ruff, pytest, UI tests - every model call is mocked)
+        run: |
+          .venv\Scripts\python -m ruff check .
+          .venv\Scripts\python -m pytest -q
+          npm --prefix desktop/ui test
+
+      - name: Build the UI
+        working-directory: desktop/ui
+        run: npm run build
+
+      - name: Build the server sidecar
+        run: ./scripts/build_server.ps1 -SkipUi
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/tauri/src-tauri -> target
+
+      - name: Install Tauri CLI
+        working-directory: desktop/tauri
+        run: npm ci --no-fund --no-audit
+
+      - name: Build the Tauri app
+        working-directory: desktop/tauri
+        run: npx tauri build --ci
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: lp-auditor-desktop-windows
+          path: desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The UI only talks to the local server over HTTP; it needs no Tauri command beyond the core defaults. The sidecar is started from Rust, not from the page.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

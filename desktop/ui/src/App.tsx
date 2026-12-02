@@ -2,26 +2,30 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   ApiError,
+  apiUrl,
   followTask,
+  startDownload,
   type ApiErrorBody,
   type Cost,
   type Health,
   type Models,
   type TaskResult,
 } from "./api";
-import { applyEvent, newTask, type TaskView } from "./taskState";
+import { applyEvent, guessMode, newTask, type Mode, type TaskView } from "./taskState";
 import { Composer } from "./components/Composer";
 import { CostPanel } from "./components/CostPanel";
 import { HelpDialog, SaveDialog } from "./components/Dialogs";
 import { ErrorBanner } from "./components/ErrorBanner";
-import { ModelsCard, RagPanel } from "./components/Extensions";
+import { ModelsCard, RagPanel, type Retrieval } from "./components/Extensions";
 import { KeyForm } from "./components/KeyForm";
-import { Report } from "./components/Report";
+import { Answer, Report } from "./components/Report";
 import { Steps } from "./components/Steps";
 
 const NO_KEY_REASON =
-  "No OPENROUTER_API_KEY was found in .env next to the app. Paste a key to start auditing.";
+  "No OPENROUTER_API_KEY was found in .env next to the app. Paste a key to start.";
 const KEY_CODES = new Set(["key_missing", "key_invalid"]);
+const STARTUP_TRIES = import.meta.env.MODE === "test" ? 1 : 30;
+const STARTUP_DELAY_MS = 500;
 
 const STATUS_TEXT: Record<TaskView["status"], string> = {
   running: "Working...",
@@ -31,9 +35,20 @@ const STATUS_TEXT: Record<TaskView["status"], string> = {
   cancelled: "Cancelled",
 };
 
+interface Notice {
+  text: string;
+  downloadUrl?: string;
+  downloadName?: string;
+}
+
 function asBody(exc: unknown): ApiErrorBody {
   if (exc instanceof ApiError) return { status: exc.status, code: exc.code, message: exc.message };
   return { status: 0, code: "internal", message: "Unexpected error in the app - try again" };
+}
+
+/** Which path the task took, from the nodes it entered. */
+function taskLabel(view: TaskView): Mode {
+  return view.steps.some((s) => s.node === "load_page" && s.runs > 0) ? "audit" : "question";
 }
 
 export default function App() {
@@ -42,10 +57,11 @@ export default function App() {
   const [keyReason, setKeyReason] = useState("");
   const [models, setModels] = useState<Models | null>(null);
   const [task, setTask] = useState<TaskView | null>(null);
-  const [lastAudit, setLastAudit] = useState<TaskResult | null>(null);
+  const [taskCost, setTaskCost] = useState<Cost | null>(null);
+  const [retrieval, setRetrieval] = useState<Retrieval | null>(null);
   const [sessionCost, setSessionCost] = useState<Cost | null>(null);
   const [error, setError] = useState<ApiErrorBody | null>(null);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [help, setHelp] = useState(false);
   const [answering, setAnswering] = useState(false);
   const stopStream = useRef<(() => void) | null>(null);
@@ -75,22 +91,61 @@ export default function App() {
   }, [showError]);
 
   useEffect(() => {
-    void refreshHealth();
-    return () => stopStream.current?.();
-  }, [refreshHealth]);
+    // In the desktop app the window can open before the sidecar listens: retry the first
+    // health check for a few seconds before showing "Server not running".
+    let cancelled = false;
+    async function firstContact() {
+      for (let attempt = 0; attempt < STARTUP_TRIES && !cancelled; attempt++) {
+        try {
+          const h = await api.health();
+          if (cancelled) return;
+          setHealth(h);
+          setServerDown("");
+          setKeyReason(h.key_configured ? "" : NO_KEY_REASON);
+          return;
+        } catch (exc) {
+          if (attempt === STARTUP_TRIES - 1) setServerDown(asBody(exc).message);
+          else await new Promise((resolve) => window.setTimeout(resolve, STARTUP_DELAY_MS));
+        }
+      }
+    }
+    void firstContact();
+    return () => {
+      cancelled = true;
+      stopStream.current?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (health?.key_configured) void loadModels();
   }, [health?.key_configured, loadModels]);
 
+  // The RAG panel follows every audit and question as soon as its retrieval step ran.
+  const retrievedIds = task?.retrieved;
+  const retrievedLabel = task ? taskLabel(task) : "audit";
+  useEffect(() => {
+    if (retrievedIds) setRetrieval({ ids: retrievedIds, label: retrievedLabel });
+  }, [retrievedIds, retrievedLabel]);
+
   const onDone = useCallback(
     (result: TaskResult) => {
       if (result.error) showError(result.error);
       if (result.kind === "audit") {
-        setLastAudit(result);
+        setTaskCost(result.cost);
         void loadModels(); // a fallback may have switched a model
       }
-      if (result.reply && !result.error) setNotice(result.reply);
+      const refused = result.outcome === "refused";
+      if (result.reply && !result.error && !result.answer && !refused) {
+        setNotice({
+          text: result.reply,
+          downloadUrl: result.download_url || undefined,
+          downloadName: result.download_name || undefined,
+        });
+      }
+      // An uploaded page has no folder of its own: after Save, the browser downloads it.
+      if (result.download_url && result.source === "upload") {
+        startDownload(result.download_url, result.download_name);
+      }
       void refreshHealth();
       setSessionCost((current) => {
         if (current) void api.cost().then(setSessionCost).catch(() => undefined);
@@ -101,9 +156,9 @@ export default function App() {
   );
 
   const follow = useCallback(
-    (id: string, kind: "audit" | "summary") => {
+    (id: string, kind: "audit" | "summary", mode: Mode = "audit") => {
       stopStream.current?.();
-      setTask(newTask(id, kind));
+      setTask(newTask(id, kind, mode));
       stopStream.current = followTask(
         id,
         (event) => {
@@ -121,12 +176,12 @@ export default function App() {
     [onDone, showError],
   );
 
-  async function startAudit(message: string, file: File | null) {
+  async function send(message: string, file: File | null) {
     setError(null);
-    setNotice("");
+    setNotice(null);
     try {
-      const started = file ? await api.upload(file, message) : await api.audit(message);
-      follow(started.task_id, "audit");
+      const started = file ? await api.upload(file, message) : await api.send(message);
+      follow(started.task_id, "audit", guessMode(message, file !== null));
     } catch (exc) {
       showError(asBody(exc));
     }
@@ -146,7 +201,7 @@ export default function App() {
 
   async function startSummary() {
     setError(null);
-    setNotice("");
+    setNotice(null);
     try {
       const started = await api.startSummary();
       follow(started.task_id, "summary");
@@ -161,9 +216,10 @@ export default function App() {
       await api.newSession();
       stopStream.current?.();
       setTask(null);
-      setLastAudit(null);
+      setTaskCost(null);
+      setRetrieval(null);
       setSessionCost(null);
-      setNotice("Session cleared.");
+      setNotice({ text: "Session cleared." });
       if (health?.key_configured) void loadModels();
     } catch (exc) {
       showError(asBody(exc));
@@ -181,8 +237,9 @@ export default function App() {
   const busy = task?.status === "running" || task?.status === "waiting";
   const blocked = Boolean(serverDown) || Boolean(keyReason);
   const result = task?.result ?? null;
-  const reportTask = task?.kind === "audit" ? task : null;
-  const refused = result?.kind === "audit" && result.in_scope === false;
+  const agentTask = task?.kind === "audit" ? task : null;
+  const refused = result?.kind === "audit" && result.outcome === "refused";
+  const isAudit = agentTask ? taskLabel(agentTask) === "audit" : true;
 
   return (
     <div className="app">
@@ -241,12 +298,22 @@ export default function App() {
           {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
           {notice && !error && (
             <div className="banner banner-info" role="status">
-              <p>{notice}</p>
+              <p>
+                {notice.text}
+                {notice.downloadUrl && (
+                  <>
+                    {" "}
+                    <a href={apiUrl(notice.downloadUrl)} download={notice.downloadName}>
+                      Download {notice.downloadName}
+                    </a>
+                  </>
+                )}
+              </p>
               <button
                 type="button"
                 className="icon-btn"
                 aria-label="Dismiss"
-                onClick={() => setNotice("")}
+                onClick={() => setNotice(null)}
               >
                 ×
               </button>
@@ -258,7 +325,7 @@ export default function App() {
               reason={keyReason}
               onSaved={() => {
                 setError(null);
-                setNotice("Key accepted. It is kept in memory only.");
+                setNotice({ text: "Key accepted. It is kept in memory only." });
                 void refreshHealth().then(loadModels);
               }}
             />
@@ -266,7 +333,7 @@ export default function App() {
 
           <Composer
             disabled={busy || blocked}
-            onSubmit={startAudit}
+            onSubmit={send}
             onReject={(message) =>
               showError({ status: 0, code: message.startsWith("File too big") ? "file_too_big" : "not_html", message })
             }
@@ -275,7 +342,13 @@ export default function App() {
           {task && (
             <section className="card" aria-label="Progress" aria-live="polite">
               <div className="card-head">
-                <h2>{task.kind === "audit" ? "Audit steps" : "Session summary"}</h2>
+                <h2>
+                  {task.kind === "summary"
+                    ? "Session summary"
+                    : isAudit
+                      ? "Audit steps"
+                      : "Question steps"}
+                </h2>
                 <span className={`status status-${task.status}`}>{STATUS_TEXT[task.status]}</span>
               </div>
               <Steps steps={task.steps} waiting={task.status === "waiting"} />
@@ -294,12 +367,19 @@ export default function App() {
             </section>
           )}
 
-          {reportTask?.report && (
-            <Report markdown={reportTask.report} savedPath={reportTask.result?.saved_path ?? ""} />
+          {result?.answer && <Answer answer={result.answer} context={result.context} />}
+
+          {agentTask?.report && (
+            <Report
+              markdown={agentTask.report}
+              savedPath={agentTask.result?.saved_path ?? ""}
+              downloadUrl={agentTask.result?.download_url ?? ""}
+              downloadName={agentTask.result?.download_name ?? ""}
+            />
           )}
 
           <CostPanel
-            taskCost={lastAudit?.cost ?? null}
+            taskCost={taskCost}
             sessionCost={sessionCost}
             onShowSession={showSessionCost}
             onHideSession={() => setSessionCost(null)}
@@ -307,7 +387,7 @@ export default function App() {
         </main>
 
         <aside className="side" aria-label="Side panel">
-          <RagPanel retrieved={lastAudit?.retrieved_rules ?? []} />
+          <RagPanel retrieval={retrieval} />
           <ModelsCard models={models} />
         </aside>
       </div>
@@ -317,6 +397,7 @@ export default function App() {
           kind={task.kind}
           question={task.question}
           summary={task.summary}
+          upload={task.question.includes("(download)")}
           busy={answering}
           onAnswer={answer}
         />

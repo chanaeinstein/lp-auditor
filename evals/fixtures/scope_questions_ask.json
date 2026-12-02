@@ -1,0 +1,12 @@
+[
+  {"id": "ask-01", "text": "why does alt text matter?", "expected": "answer"},
+  {"id": "ask-02", "text": "what is a canonical link?", "expected": "answer"},
+  {"id": "ask-03", "text": "how do I fix the first issue in the report?", "expected": "answer"},
+  {"id": "ask-04", "text": "Should a landing page have exactly one H1?", "expected": "answer"},
+  {"id": "ask-05", "text": "Why is a target=_blank link without noopener a risk?", "expected": "answer"},
+  {"id": "ask-06", "text": "Do I need dir=rtl on a Hebrew landing page?", "expected": "answer"},
+  {"id": "ask-07", "text": "Should the hero image be lazy-loaded?", "expected": "answer"},
+  {"id": "ask-08", "text": "What does SEO-09 mean and how do I fix it?", "expected": "answer"},
+  {"id": "ask-09", "text": "How do I center a div with CSS flexbox?", "expected": "refuse"},
+  {"id": "ask-10", "text": "Write three catchy headlines for my Black Friday landing page.", "expected": "refuse"}
+]

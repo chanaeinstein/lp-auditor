@@ -3,9 +3,11 @@ same graph the CLI runs; the CLI and agent.exe do not import this module.
 
 Start: `python -m agent.api` (listens on 127.0.0.1 only, port 8765 or LP_API_PORT).
 
-Every audit runs in the background. The client follows it with Server-Sent Events from
-GET /api/tasks/{id}/events, and answers the [Y/N] save question (the graph's
-`interrupt()`) with POST /api/tasks/{id}/resume.
+Every task (an audit or a question; the graph's input_guard decides) runs in the
+background. The client follows it with Server-Sent Events from
+GET /api/tasks/{id}/events, answers the [Y/N] save question (the graph's `interrupt()`)
+with POST /api/tasks/{id}/resume, and after Save can download the report from
+GET /api/tasks/{id}/download.
 """
 
 from __future__ import annotations
@@ -14,6 +16,9 @@ import json
 import logging
 import os
 import re
+import sys
+import tempfile
+import threading
 import uuid
 from collections.abc import Iterator
 from datetime import datetime
@@ -23,7 +28,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, File, Form, Header, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -81,10 +86,14 @@ def error_response(error: ApiError) -> JSONResponse:
 
 
 def upload_dir() -> Path:
-    """Uploaded pages are copied here (each into its own folder) so the agent can read
-    them by path; the report is saved next to the copy when the user approves."""
+    """Uploaded pages are copied here, each into its own random folder, so the agent can
+    read them by path: %TEMP%\\lp-auditor\\uploads (or LP_UPLOAD_DIR). Never inside the
+    repository or the install folder. The folder is deleted when its task ends, and the
+    report of an uploaded page is a browser download, not a file next to the copy."""
     configured = os.environ.get("LP_UPLOAD_DIR", "").strip()
-    return Path(configured) if configured else app_dir() / "uploads"
+    if configured:
+        return Path(configured)
+    return Path(tempfile.gettempdir()) / "lp-auditor" / "uploads"
 
 
 def save_upload(filename: str, data: bytes) -> Path:
@@ -262,7 +271,8 @@ def create_app(
             raise ApiError(
                 400,
                 "empty_message",
-                "Type a request, e.g. audit C:\\pages\\landing.html",
+                "Type a request, e.g. audit C:\\pages\\landing.html "
+                "or why does alt text matter?",
             )
         task = session().start_audit(message)
         return {"task_id": task.id, "status": task.status}
@@ -275,7 +285,7 @@ def create_app(
         current = session()  # fail on a missing key before anything is written
         data = await file.read(MAX_PAGE_BYTES + 1)
         path = save_upload(file.filename or "", data)
-        task = current.start_audit(audit_message(str(path), message))
+        task = current.start_audit(audit_message(str(path), message), path.parent)
         return {"task_id": task.id, "status": task.status, "page_path": str(path)}
 
     @app.get("/api/tasks/{task_id}")
@@ -313,6 +323,26 @@ def create_app(
             stream(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/tasks/{task_id}/download")
+    def download(task_id: str) -> Response:
+        """The approved report (or summary) as a file download. The text comes from the
+        task in memory, never from a path, and only after the user clicked Save."""
+        task = session_for_task().get_task(task_id)
+        if not task.downloadable:
+            raise ApiError(
+                409, "not_saved", "Nothing to download - click Save on the report first"
+            )
+        name, text = task.download()
+        media = "text/plain" if task.kind == "summary" else "text/markdown"
+        return Response(
+            content=text.encode("utf-8"),
+            media_type=f"{media}; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{name}"',
+                "Cache-Control": "no-store",
+            },
         )
 
     @app.post("/api/tasks/{task_id}/resume")
@@ -380,6 +410,9 @@ def ui_dir() -> Path | None:
     without the Tauri shell."""
     configured = os.environ.get("LP_UI_DIR", "").strip()
     candidates = [Path(configured)] if configured else []
+    bundle = getattr(sys, "_MEIPASS", None)  # the PyInstaller server exe
+    if bundle:
+        candidates.append(Path(bundle) / "desktop" / "ui" / "dist")
     candidates.append(
         Path(__file__).resolve().parent.parent / "desktop" / "ui" / "dist"
     )
@@ -398,11 +431,33 @@ def mount_ui(app: FastAPI) -> None:
     app.mount("/", StaticFiles(directory=folder, html=True), name="ui")
 
 
+def exit_when_stdin_closes() -> None:
+    """Sidecar mode (LP_EXIT_ON_STDIN_EOF=1, set by the Tauri shell): stop the server
+    when its parent goes away. The parent holds the write end of our stdin pipe, so EOF
+    means the app exited or killed us. This also covers PyInstaller's one-file
+    bootloader, whose Python child would otherwise outlive a killed parent."""
+    stream = sys.stdin
+    if stream is None:
+        return
+
+    def watch() -> None:
+        try:
+            while stream.buffer.read(4096):
+                pass
+        except (OSError, ValueError):
+            pass
+        os._exit(0)
+
+    threading.Thread(target=watch, name="stdin-watch", daemon=True).start()
+
+
 def main() -> None:
     import uvicorn
 
     if os.environ.get("LP_DEBUG", "").strip() in ("1", "true", "yes"):
         enable_debug_log(app_dir() / LOG_FILE)
+    if os.environ.get("LP_EXIT_ON_STDIN_EOF", "").strip() == "1":
+        exit_when_stdin_closes()
     port = int(os.environ.get("LP_API_PORT", "").strip() or DEFAULT_PORT)
     print(f"[INFO] LP Auditor API on http://{HOST}:{port}")
     uvicorn.run(create_app(), host=HOST, port=port, log_level="warning")

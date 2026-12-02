@@ -107,7 +107,7 @@ cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http
 - `scripts\build.ps1` עבר. `dist\agent.exe` הוא 39.9MB, ואין בו `fastapi`/`uvicorn` (נבדק ב-`build/agent/xref-agent.html`).
 - הרצה מתיקייה אחרת עם `help` ו-`/quit` עבדה. שים לב: ה-exe קרא את `dist\.env` הקיים, שבו `PROFILE=paid`. לא נעשתה אף קריאה למודל ולא שיניתי את הקובץ.
 
-## סיכום מצב
+## סיכום מצב (סוף שלב 2)
 | בדיקה | תוצאה |
 | --- | --- |
 | `ruff check` + `ruff format --check` | נקי |
@@ -116,3 +116,94 @@ cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http
 | `npm run build` (tsc + vite) | עבר |
 | `agent.exe` | נבנה ורץ |
 | ביקורות אמיתיות | 4 מתוך 10, PROFILE=free, $0 |
+
+## שלב 2.5 - מיזוג `main` (v1.1.0) ותיקוני UI (2.12.2026)
+
+### מיזוג
+- `main` מוזג לתוך `feature/desktop`. הקונפליקט היחיד היה ב-`.gitignore` (נשמרו השורות של שני הצדדים, ונוספו `target/`, `binaries/` ו-`gen/` של Tauri).
+- הקוד של `main` לא שונה, חוץ מ-hook קטן ואופציונלי: `make_save_report(printer, saver)` ו-`build_graph(..., report_saver=...)`. בלי saver ההתנהגות זהה (ה-CLI לא מעביר saver).
+
+### התאמת ה-API
+- ה-guard החדש (`audit` / `question` / `out_of_scope`): אותו `POST /api/audit` מקבל גם שאלה, וה-guard מחליט. התוצאה כוללת `intent`, `outcome` (audited/answered/refused/error) ו-`nodes` (רשימת ה-nodes שרצו).
+- `answer_question` ו-`no_report`: התוצאה כוללת `answer` ו-`context` (שורת ה-"Context:" שמחושבת ב-Python, מופרדת מהתשובה).
+- `last_report`: ה-Session שומר את הדוח האחרון כמו ה-CLI (גם אם לא נשמר לדיסק), מעביר אותו לכל משימה, ו-`/session/new` מנקה אותו.
+- אירוע SSE חדש `rules` אחרי `retrieve_rules`, ולכל אירוע יש `ts` (זמן שרת).
+- `ModelTimeoutError` (ה-timeout החדש של `main`) מוחזר כ-504 `timeout` ולא כ-500. הבעיה התגלתה בבדיקה החיה.
+
+### תיקוני UI
+| תיקון | איך |
+| --- | --- |
+| העלאות לא נשמרות בריפו | `%TEMP%\lp-auditor\uploads\<uuid>\<name>` (או `LP_UPLOAD_DIR`). שם הבסיס בלבד, רק `.html`/`.htm` עד 2MB. התיקייה נמחקת כשהמשימה נגמרת (גם ב-New session) |
+| Save = הורדה בדפדפן | `GET /api/tasks/{id}/download` מחזיר את הטקסט מהזיכרון (לא קורא קובץ), ורק אחרי Save (אחרת 409). קובץ שהועלה: לא נכתב לדיסק בכלל, והדפדפן מוריד אוטומטית. נתיב מקומי: נשמר ליד הקובץ כמו ב-CLI, ומוצע גם קישור הורדה |
+| פאנל "Retrieved for the last ..." | מתעדכן מיד כשה-RAG רץ (אירוע `rules`), גם בשאלה. הכותרת אומרת audit או question |
+| זמן ליד השלב | שעון חי ליד השלב שרץ, ומשך סופי ליד שלבים שהסתיימו. השעון נעצר בזמן ההמתנה לתשובת Save |
+| שאלה חופשית | הכפתור משתנה ל-Ask, רשימת שלבים של שאלה (`input_guard` -> `retrieve_rules` -> `answer_question`), כרטיס Answer ב-Markdown עם שורת Context נפרדת. אם הניחוש שגוי, רשימת השלבים מתחלפת לפי ה-node שהגיע |
+| HTML בתשובה | react-markdown מוחק HTML גולמי, ולכן `<` מחוץ לקוד מוברח (כמו `keep_html_visible` ב-CLI). כך "change `<h1>`" לא נעלם |
+| summary | נשמר ב-`Documents\LP Auditor` (או `LP_SUMMARY_DIR`) ולא בתיקיית הריפו או ההתקנה, וגם ניתן להורדה |
+
+### בדיקות חיות (PROFILE=free, **3 ביקורות מתוך 5**, עלות $0)
+1. ביקורת לפי נתיב (עותק של `page_a11y.html` בתיקייה זמנית) -> Save: הדוח נשמר ליד העותק, ההורדה החזירה 200 עם `Content-Disposition`.
+2. "how do I fix the first issue in the report?": נענה, `Context: rules ...; last audit report`.
+3. "why does image alt text matter?": נענה עם Context.
+4. שאלה על Python: נדחתה (`refuse`).
+5. העלאה -> **נכשלה** ב-timeout של מודל חינמי ב-`write_report` (65 שניות). מכאן התיקון של 504.
+6. העלאה שוב -> Save: לא נכתב שום קובץ, תיקיית ה-temp נמחקה, `promo.report.md` הורד.
+7. אחרי New session, שאלה על הדוח: `no_report` ("No audit yet"), קריאת מודל אחת (ה-guard).
+
+## שלב 3 - Tauri + בנייה ב-GitHub Actions
+
+### מה נעשה
+- `desktop/tauri/src-tauri/` - אפליקציית Tauri v2:
+  - `tauri.conf.json`: חלון `LP Auditor` 1280x860, ה-UI מ-`../../ui/dist`, CSP שמתיר רק את `http://127.0.0.1:8765`, installer מסוג NSIS (`currentUser`, בלי הרשאות מנהל), `externalBin: binaries/lp-auditor-server`.
+  - `src/main.rs`: מפעיל את השרת כ-sidecar עם `LP_API_PORT=8765` ו-`LP_EXIT_ON_STDIN_EOF=1`, קורא את הפלט שלו (כדי שה-pipe לא יתמלא), ועוצר אותו ב-`RunEvent::Exit`.
+  - `capabilities/default.json`: רק `core:default`. ה-UI לא מפעיל פקודות Tauri, הוא מדבר עם השרת ב-HTTP.
+  - אייקונים שנוצרו עם `npx tauri icon` מ-`desktop/tauri/app-icon.png` (צויר בסקריפט, בלי תלות חדשה).
+- **עצירת השרת**: PyInstaller one-file מריץ שני תהליכים (loader + Python), ו-kill ל-loader לא הורג את הילד. לכן השרת קורא את ה-stdin שלו ויוצא כשמגיע EOF, כלומר כשהאפליקציה נסגרה או נהרגה. נבדק מקומית עם ה-exe: שני תהליכים לפני, אפס תהליכים 0.9 שניות אחרי סגירת ה-stdin.
+- ה-UI מזהה שהוא בתוך Tauri (`tauri://` או `tauri.localhost`) ופונה ל-`http://127.0.0.1:8765`. בבדיקת הבריאות הראשונה הוא מנסה שוב עד 15 שניות, כי ה-exe עולה בערך ב-8 שניות.
+- `scripts/build_server.ps1`: בונה את ה-UI (אלא אם `-SkipUi`), בונה את `dist\lp-auditor-server.exe` עם PyInstaller (כולל `rules.md`, `models.yaml` וה-UI), ומעתיק ל-`binaries\lp-auditor-server-<target triple>.exe`.
+- `.github/workflows/desktop-build.yml`: רץ על `windows-latest` בכל push ל-`feature/desktop` ובהפעלה ידנית. השלבים: Python 3.12 + Node 22, התקנות, ruff + pytest + בדיקות UI, בניית ה-UI, בניית ה-sidecar, Rust stable (עם cache), `npx tauri build --ci`, והעלאת ה-installer כ-artifact בשם `lp-auditor-desktop-windows`. בלי secrets, וההרשאה היא `contents: read` בלבד.
+
+### בדיקות מקומיות
+- `build_server.ps1` עבר: `dist\lp-auditor-server.exe` הוא 38.6MB.
+- ה-exe מתיקייה זמנית: `/api/health` תקין, ה-UI מוגש ב-`/`, ביקורת בלי מפתח מחזירה 401 `key_missing`, ב-`/api/rag` יש 25 חוקים, והיציאה ב-EOF עובדת (ראה למעלה).
+- `tauri.conf.json` עבר בדיקה מול ה-schema של `@tauri-apps/cli` 2.13.0. גם `npx tauri info` קרא אותו. מקומית חסרים רק Rust ו-MSVC Build Tools, ולכן הבנייה עצמה נעשית ב-CI.
+
+### איך מורידים את ה-installer
+1. ב-GitHub: **Actions** -> **desktop-build** -> הריצה האחרונה (ירוקה) של `feature/desktop`.
+2. בתחתית העמוד, תחת **Artifacts**: `lp-auditor-desktop-windows`. זה קובץ zip שבתוכו `LP Auditor_1.1.0_x64-setup.exe`.
+3. או משורת הפקודה: `gh run download --repo chanaeinstein/lp-auditor -n lp-auditor-desktop-windows`.
+4. ה-artifact נשמר 30 יום. הרצה חדשה: Actions -> desktop-build -> **Run workflow**.
+
+### אחרי ההתקנה
+- ההתקנה היא למשתמש הנוכחי (`%LOCALAPPDATA%\LP Auditor`), בלי הרשאות מנהל. ה-installer לא חתום, ולכן Windows SmartScreen עשוי להזהיר: More info -> Run anyway.
+- מפתח: `.env` עם `OPENROUTER_API_KEY=...` (ואפשר גם `PROFILE=free`) בתיקיית ההתקנה ליד `lp-auditor-server.exe`, או הדבקה של המפתח בחלון (נשמר בזיכרון בלבד).
+- פורט 8765 חייב להיות פנוי. אם יש `python -m agent.api` פתוח, צריך לסגור אותו קודם.
+
+### בנייה ידנית על מחשב Windows אחר (אם לא רוצים CI)
+1. להתקין Git, Python 3.12, Node 22.12 ומעלה.
+2. להתקין **Visual Studio Build Tools 2022** עם הרכיב "Desktop development with C++" (כולל MSVC ו-Windows SDK).
+3. להתקין Rust: להוריד `rustup-init.exe` מ-https://rustup.rs ולבחור ברירת מחדל (`stable-x86_64-pc-windows-msvc`). לפתוח טרמינל חדש ולוודא ש-`rustc -V` עובד.
+4. WebView2 כבר מותקן ב-Windows 10/11.
+5. בתיקיית הריפו (ענף `feature/desktop`):
+   ```powershell
+   py -3.12 -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt
+   powershell -ExecutionPolicy Bypass -File scripts\build_server.ps1
+   cd desktop\tauri
+   npm ci
+   npx tauri build
+   ```
+6. ה-installer נוצר ב-`desktop\tauri\src-tauri\target\release\bundle\nsis\`. הבנייה הראשונה של Rust לוקחת 5-10 דקות.
+7. לפיתוח: `python -m agent.api` לא נדרש, כי ה-sidecar עולה לבד. מריצים `npm --prefix ..\ui run dev` בטרמינל אחד ו-`npx tauri dev` בשני.
+
+## סיכום מצב (סוף שלב 3)
+| בדיקה | תוצאה |
+| --- | --- |
+| `ruff check` + `ruff format --check` | נקי |
+| `pytest` | 383 עברו (כולל 57 של ה-API) |
+| `npm test` (UI) | 23 עברו |
+| `npm run build` | עבר |
+| `scripts\build_server.ps1` | נבנה (38.6MB) ונבדק |
+| `scripts\build.ps1` (`agent.exe`) | ראה למטה |
+| GitHub Actions `desktop-build` | ראה למטה |
+| ביקורות אמיתיות | 3 מתוך 5, PROFILE=free, $0 |

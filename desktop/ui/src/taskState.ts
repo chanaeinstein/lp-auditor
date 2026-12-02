@@ -8,14 +8,19 @@ export interface Step {
   label: string;
   status: StepStatus;
   runs: number;
+  /** Epoch ms when the step was last entered, and when it finished (or paused). */
+  startedAt?: number;
+  endedAt?: number;
 }
 
-// The audit graph's main path, in order (docs/SPEC.md section 4).
+export type Mode = "audit" | "question";
+
+// The graph's two main paths, in order (docs/SPEC.md section 4).
 export const AUDIT_STEPS: [string, string][] = [
   ["input_guard", "Check the request"],
   ["load_page", "Load the page"],
   ["content_guard", "Scan for hidden AI instructions"],
-  ["run_checks", "Run the 24 checks"],
+  ["run_checks", "Run the checks"],
   ["retrieve_rules", "Retrieve rules (RAG)"],
   ["write_report", "Write the report"],
   ["evaluator", "Review the report"],
@@ -23,12 +28,29 @@ export const AUDIT_STEPS: [string, string][] = [
   ["save_report", "Save the report"],
 ];
 
+export const QUESTION_STEPS: [string, string][] = [
+  ["input_guard", "Check the request"],
+  ["retrieve_rules", "Retrieve rules (RAG)"],
+  ["answer_question", "Write the answer"],
+];
+
 export const SUMMARY_STEPS: [string, string][] = [
   ["confirm_summary", "Ask before saving"],
   ["save_summary", "Save the summary"],
 ];
 
-const EXTRA_LABELS: Record<string, string> = { refuse: "Refuse (out of scope)" };
+const PLANS = [AUDIT_STEPS, QUESTION_STEPS];
+
+const EXTRA_LABELS: Record<string, string> = {
+  refuse: "Refuse (out of scope)",
+  no_report: "No audit yet",
+};
+
+/** A first guess of the path, only for the step list shown before the guard decides. */
+export function guessMode(message: string, hasFile: boolean): Mode {
+  if (hasFile || /\.html?\b/i.test(message) || /^\s*audit\b/i.test(message)) return "audit";
+  return "question";
+}
 
 export interface TaskView {
   id: string;
@@ -39,57 +61,87 @@ export interface TaskView {
   question: string;
   summary: string;
   warnings: string[];
+  /** Rule ids retrieved by the RAG step (null until it ran). */
+  retrieved: string[] | null;
   error: ApiErrorBody | null;
   result: TaskResult | null;
   lastSeq: number;
 }
 
-export function newTask(id: string, kind: "audit" | "summary"): TaskView {
-  const path = kind === "audit" ? AUDIT_STEPS : SUMMARY_STEPS;
+function planSteps(plan: [string, string][]): Step[] {
+  return plan.map(([node, label]) => ({ node, label, status: "pending", runs: 0 }));
+}
+
+export function newTask(id: string, kind: "audit" | "summary", mode: Mode = "audit"): TaskView {
+  const plan = kind === "summary" ? SUMMARY_STEPS : mode === "audit" ? AUDIT_STEPS : QUESTION_STEPS;
   return {
     id,
     kind,
     status: "running",
-    steps: path.map(([node, label]) => ({ node, label, status: "pending", runs: 0 })),
+    steps: planSteps(plan),
     report: "",
     question: "",
     summary: "",
     warnings: [],
+    retrieved: null,
     error: null,
     result: null,
     lastSeq: -1,
   };
 }
 
-function enter(steps: Step[], node: string): Step[] {
-  const known = steps.some((s) => s.node === node);
-  const list = known
-    ? steps
-    : [...steps, { node, label: EXTRA_LABELS[node] ?? node, status: "pending" as StepStatus, runs: 0 }];
+/** The guess was wrong (a question routed to load_page, or the other way round):
+ * switch to the plan that has this node, keeping what already happened. */
+function rebase(steps: Step[], node: string): Step[] {
+  const seen = new Map(steps.map((s) => [s.node, s]));
+  const plan = PLANS.find(
+    (p) =>
+      p.some(([n]) => n === node) &&
+      steps.every((s) => s.status === "pending" || p.some(([n]) => n === s.node)),
+  );
+  if (!plan) {
+    return [...steps, { node, label: EXTRA_LABELS[node] ?? node, status: "pending", runs: 0 }];
+  }
+  return planSteps(plan).map((s) => seen.get(s.node) ?? s);
+}
+
+function enter(steps: Step[], node: string, now: number): Step[] {
+  const list = steps.some((s) => s.node === node) ? steps : rebase(steps, node);
   return list.map((s) => {
-    if (s.node === node) return { ...s, status: "active", runs: s.runs + 1 };
+    if (s.node === node) {
+      return { ...s, status: "active", runs: s.runs + 1, startedAt: now, endedAt: undefined };
+    }
     // A node entered again (the one revision loop) re-opens the steps after it.
-    return s.status === "active" ? { ...s, status: "done" } : s;
+    return s.status === "active" ? { ...s, status: "done", endedAt: s.endedAt ?? now } : s;
   });
 }
 
-function finishSteps(steps: Step[]): Step[] {
+function finishSteps(steps: Step[], now: number): Step[] {
   return steps.map((s) =>
-    s.status === "active" ? { ...s, status: "done" } : s.status === "pending" ? { ...s, status: "skipped" } : s,
+    s.status === "active"
+      ? { ...s, status: "done", endedAt: s.endedAt ?? now }
+      : s.status === "pending"
+        ? { ...s, status: "skipped" }
+        : s,
   );
 }
 
-export function applyEvent(view: TaskView, event: TaskEvent): TaskView {
+export function applyEvent(view: TaskView, event: TaskEvent, clock: number = Date.now()): TaskView {
   if (event.seq <= view.lastSeq) return view; // replayed after a reconnect
+  const now = event.ts ? event.ts * 1000 : clock;
   const next: TaskView = { ...view, lastSeq: event.seq };
   switch (event.type) {
     case "node":
-      return { ...next, status: "running", steps: enter(view.steps, event.node) };
+      return { ...next, status: "running", steps: enter(view.steps, event.node, now) };
     case "node_done":
       return {
         ...next,
-        steps: view.steps.map((s) => (s.node === event.node ? { ...s, status: "done" } : s)),
+        steps: view.steps.map((s) =>
+          s.node === event.node ? { ...s, status: "done", endedAt: now } : s,
+        ),
       };
+    case "rules":
+      return { ...next, retrieved: event.ids };
     case "report":
       return { ...next, report: event.markdown };
     case "warn":
@@ -101,6 +153,8 @@ export function applyEvent(view: TaskView, event: TaskEvent): TaskView {
         question: event.question,
         report: event.report || view.report,
         summary: event.summary,
+        // The clock of the paused step stops: the wait is the user's time, not the agent's.
+        steps: view.steps.map((s) => (s.status === "active" ? { ...s, endedAt: now } : s)),
       };
     case "answer":
       return { ...next, status: "running", question: "" };
@@ -112,11 +166,22 @@ export function applyEvent(view: TaskView, event: TaskEvent): TaskView {
         status: event.result.status,
         question: "",
         report: event.result.report || view.report,
+        retrieved: view.retrieved ?? (event.result.retrieved_rules?.length ? event.result.retrieved_rules : null),
         error: event.result.error ?? view.error,
         result: event.result,
-        steps: finishSteps(view.steps),
+        steps: finishSteps(view.steps, now),
       };
     default:
       return next;
   }
+}
+
+/** "0.8s", "12s", "1m 05s". */
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, ms) / 1000;
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${Math.floor(seconds)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}m ${String(s).padStart(2, "0")}s`;
 }
