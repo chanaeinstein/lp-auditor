@@ -2,9 +2,12 @@
 
 ## 1. Purpose
 
-A focused agent, not a general chat. The user gives a path to a local landing-page HTML file. The agent finds SEO, accessibility, basic performance, i18n and link-safety issues, explains each one and suggests a fix, and saves a Markdown report after the user approves.
+A focused agent, not a general chat. The user can ask it to perform the task or ask it questions:
 
-Out of scope: anything that is not auditing a landing page. The agent refuses politely with a fixed reply that says what it does.
+- **Audit**: the user gives a path to a local landing-page HTML file. The agent finds SEO, accessibility, basic performance, i18n and link-safety issues, explains each one and suggests a fix, and saves a Markdown report after the user approves.
+- **Question**: the user asks about landing-page SEO, accessibility, performance, i18n or link safety, or about the last audit report of the session. The agent answers only from the retrieved rule chunks and the last report; when they do not cover the question it says so instead of guessing.
+
+Out of scope: anything else, including nearby topics such as general coding help. The agent refuses politely with a fixed reply that says what it does.
 
 Target audience: frontend developers, marketing web teams, landing-page owners.
 
@@ -48,20 +51,49 @@ lp-auditor/
 
 ## 4. Graph
 
-State (TypedDict): `user_message`, `page_path`, `html`, `page_text`, `in_scope`, `injection_in_message`, `injection_in_page`, `findings` (list), `rules` (list of retrieved rule chunks), `report`, `eval_passed`, `eval_feedback`, `revision_count`, `save_approved`, `saved_path`, `usage` (list of per-call records), `error`.
+State (TypedDict): `user_message`, `intent` (`audit` / `question` / `out_of_scope`), `last_report` (input: the last report of the session, or empty), `page_path`, `html`, `page_text`, `in_scope`, `injection_in_message`, `injection_in_page`, `findings` (list), `rules` (list of retrieved rule chunks), `report`, `eval_passed`, `eval_feedback`, `revision_count`, `save_approved`, `saved_path`, `usage` (list of per-call records), `error`, `reply` (text the CLI prints), `answer`.
+
+Session memory is short on purpose: the CLI keeps only the last audit report and passes it in `last_report`. There is no chat history, so every task starts from a fresh state and a question can refer only to that report.
+
+```mermaid
+flowchart TD
+    START([user message]) --> input_guard
+    input_guard -- "audit, no injection" --> load_page
+    input_guard -- "question, no injection" --> retrieve_rules
+    input_guard -- "asks about the report, no audit yet" --> no_report
+    no_report --> END
+    input_guard -- "out of scope / injection" --> refuse
+    refuse --> END([END])
+    load_page -- "file OK" --> content_guard
+    load_page -- "file error" --> END
+    content_guard --> run_checks
+    run_checks --> retrieve_rules
+    retrieve_rules -- "audit (findings)" --> write_report
+    retrieve_rules -- "question" --> answer_question
+    answer_question --> END
+    write_report --> evaluator
+    evaluator -- "passed" --> confirm_save
+    evaluator -- "failed, revision_count < 1" --> write_report
+    evaluator -- "failed again: warning line" --> confirm_save
+    confirm_save -- "interrupt() Y" --> save_report
+    confirm_save -- "N" --> END
+    save_report --> END
+```
 
 | Node | LLM? | Does | Next |
 | --- | --- | --- | --- |
-| `input_guard` | yes, `guard` role | Classifies the user message: in scope (asks to audit / explain an audit of a landing page) or not; detects prompt-injection attempts. Structured output `{in_scope, injection, reason}`. | in scope and no injection -> `load_page`; else -> `refuse` |
-| `refuse` | no | Fixed English reply: what the agent does + an example command. If injection, says the request was blocked. | END |
+| `input_guard` | yes, `guard` role | Classifies the user message: `audit` (check a landing-page file), `question` (about landing-page SEO, accessibility, performance, i18n, link safety, or the last report) or `out_of_scope`; detects prompt-injection attempts. Structured output `{intent, injection, reason}`. | injection or `out_of_scope` -> `refuse`; a path to an `.html`/`.htm` file -> `load_page`; refers to the report and no `last_report` -> `no_report`; `audit` -> `load_page`; `question` -> `retrieve_rules`. An `audit` with no path while a last report exists is a follow-up about it -> `retrieve_rules` |
+| `refuse` | no | Fixed English reply: what the agent does + an example audit and question. If injection, says the request was blocked. | END |
+| `no_report` | no | The message refers to an earlier report or audit ("the report", "the last audit") and `last_report` is empty: fixed reply `No audit yet - run: audit <path>`. No retrieval and no model call, because there is nothing to ground an answer on. | END |
 | `load_page` | no | Extracts the path from the message (or from `audit <path>`). Validates: exists, `.html`/`.htm`, size <= 2 MB, UTF-8 (fallback cp1255/latin-1). Clear error otherwise. | `content_guard` or END on error |
 | `content_guard` | yes, `guard` role | Looks at visible and hidden page text (including `display:none` elements and HTML comments) for instructions aimed at an AI. Never follows them. Sets `injection_in_page` and adds a `SEC-INJ` finding with the quoted text. | `run_checks` |
 | `run_checks` | no | Runs every rule in `rules.md` that has a Detection line, exactly as written there. Each finding: `{rule_id, severity, element (short HTML snippet <= 200 chars), detail}`. | `retrieve_rules` |
-| `retrieve_rules` | no | BM25 index over `rules.md` split by `### ` headings. For each distinct `rule_id` in findings, takes that rule's chunk by id; plus top-3 BM25 chunks for the user's free text. | `write_report` |
+| `retrieve_rules` | no | BM25 index over `rules.md` split by `### ` headings. Audit: for each distinct `rule_id` in findings, takes that rule's chunk by id; plus top-3 BM25 chunks for the user's free text. Question: chunks of rule ids named in the question by id, plus top-3 BM25 chunks for the whole question text. | audit (has `page_path`) -> `write_report`; question -> `answer_question` |
 | `write_report` | yes, `writer` role | Writes the report (format below) only from `findings` + `rules`. If `eval_feedback` exists, fixes exactly those points. | `evaluator` |
 | `evaluator` | yes, `evaluator` role (different model family from writer) | Checks: every issue in the report maps to a finding; no finding is missing; no invented issues; format kept. Structured output `{passed, feedback}`. | passed -> `confirm_save`; failed and `revision_count < 1` -> `write_report`; else -> `confirm_save` with a warning line added to the report |
 | `confirm_save` | no | Prints the report and asks via `interrupt()`: `Save report to <path>? [Y/N]`. | Y -> `save_report`; N -> END |
 | `save_report` | no | Writes `<page_name>.report.md` next to the audited file. | END |
+| `answer_question` | yes, `writer` role | Answers only from `rules` and `last_report`, naming the rule ids it relies on. If they do not cover the question, says so instead of guessing; if the question refers to a report and there is none, says no audit has run yet and how to start one. With no chunk and no report, replies that the rule base does not cover it without a model call. Appends `Context: <rule ids>; last audit report`, computed in Python. | END |
 
 ### Report format
 
@@ -91,7 +123,8 @@ Severities come from `rules.md`. Issues are ordered high -> low.
 - `free` profile: models whose id ends with `:free`. `writer` and `evaluator` must be from different model families.
 - `paid` profile: cheap models (for example a Gemini Flash class model). Used only in evals.
 - `judge` (evals only): one fixed paid model, never the same as the writer under test.
-- On HTTP 429 or a model error: try the next model in the role list, print `[WARN] Switching model: <a> -> <b>`.
+- On HTTP 429, a model error, or a timeout: try the next model in the role list, print `[WARN] Switching model: <a> -> <b>`.
+- Every model call has a wall-clock timeout: 30 s for the `guard` role, 60 s for `writer` and `evaluator` (`ROLE_TIMEOUTS_S` in `agent/llm.py`). The httpx timeout alone is per read, and OpenRouter keeps slow requests alive, so a call could hang for many minutes. A call that times out prints `[WARN] <model> did not answer within <n>s` and is not recorded (OpenRouter reports cost only in the response).
 - Every structured-output call gets one retry on invalid JSON before switching model.
 
 ## 6. Cost tracking
@@ -107,15 +140,18 @@ Start: `agent.exe` or `python -m agent.cli`. Key from `.env` next to the exe; if
 
 | Command | Does |
 | --- | --- |
-| `help`, `?` | Short guide: what the agent does, commands, an example |
-| `audit <path>` or a message containing a path | Runs the graph |
+| `help`, `?` | Short guide: what the agent does, commands, audit and question examples |
+| `audit <path>` or a message containing a path | Runs the graph (audit path) |
+| a question without a path | Runs the graph (question path); the answer is printed inline with the `[COST]` line |
 | `/cost` | Cost and tokens so far this session, by node and model |
 | `/models` | Active model per role and profile |
-| `/new` | Clears session state |
-| `/summary` | Bonus: writes the session summary to a local `.txt` after `[Y/N]` |
+| `/new` | Clears session state, including the last report |
+| `/summary` | Bonus: writes the session summary (audits, and questions with their answers) to a local `.txt` after `[Y/N]` |
 | `/quit` | Exit |
 
 Streaming: `graph.stream(..., stream_mode="updates")`; every node prints `[INFO] Entering Node: <name>`.
+
+Rendering: the report (in `confirm_save`) and answers are rendered as Markdown with `rich` (`hyperlinks=False`, so a link shows its real URL). `<` outside code is escaped first, because `rich` drops raw HTML and a fix often quotes a tag. Everything else (`[INFO]`, `[COST]`, `[ERROR]`, refusals, `/summary`) is printed as plain text. Saved `.report.md` and `/summary` `.txt` files keep the raw text.
 
 Errors: one line `[ERROR] <what happened> - <what to do>`. Dedicated messages for: missing/invalid key (401), no credit (402), rate limit (429), no network, file not found, not HTML, file too big. Traceback only with `--debug` and in `agent.log`.
 
@@ -123,11 +159,11 @@ Errors: one line `[ERROR] <what happened> - <what to do>`. Dedicated messages fo
 
 ## 8. Evals
 
-All results are CSV files in `evals/results/`. Fixtures in `evals/fixtures/` (given): three pages and `expected.json` with the expected rule ids per page.
+All results are CSV files in `evals/results/`. Every eval takes `--profile free|paid` (default `free`; `cost_eval` runs both profiles when the flag is left out, since comparing them is its job). Output is line-buffered, so progress shows while it runs. Fixtures in `evals/fixtures/` (given): three pages and `expected.json` with the expected rule ids per page.
 
 1. `compare_models.py`: run the audit of all three fixture pages with 3 writer models (2 free + 1 paid). Columns: `model, page, seconds, cost_usd, theoretical_cost_usd, recall (expected rule ids found in report), precision (report rule ids that are expected), judge_relevance, judge_accuracy, judge_completeness, judge_format, judge_avg`. The judge model is fixed for all rows and scores 1-5 by `evals/rubric.md`.
 2. `cost_eval.py`: 3 common tasks (the 3 fixture pages), one free and one paid profile. Columns: `profile, page, node, model, tokens_in, tokens_out, cost_usd, theoretical_cost_usd`, plus a total row per task.
-3. `scope_eval.py`: all questions in `evals/fixtures/scope_questions.json`. Columns: `id, question, expected, actual, correct`. Last row: refusal rate on out-of-scope questions and pass rate on in-scope questions.
+3. `scope_eval.py`: all questions in `evals/fixtures/scope_questions.json` (given, unchanged) and `evals/fixtures/scope_questions_ask.json` (ids `ask-*`: in-scope questions without a file, plus near-topic questions that must be refused). Columns: `id, question, expected, actual, correct`. `actual` is `error` when the run ends with an error, so a question sent down the audit path does not count as answered. Last row: refusal rate on out-of-scope questions and pass rate on in-scope questions, with the pass rate on the `ask-*` questions shown separately.
 
 ## 9. Delivery
 

@@ -8,6 +8,7 @@ every row, and the judge is the one fixed paid model from models.yaml.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from agent.llm import CostTracker
@@ -21,6 +22,7 @@ from evals.common import (
     load_expected,
     make_llm,
     money,
+    parse_profile,
     profile_choices,
     recall_precision,
     report_rule_ids,
@@ -31,8 +33,8 @@ from evals.common import (
 
 # 2 free + 1 paid writer, all listed in agent/models.yaml.
 WRITERS: tuple[str, ...] = (
-    "particle-ai/particle-1:free",
     "baidu/ernie-5.5-flash-preview:free",
+    "google/gemma-4-31b-it:free",
     "google/gemini-3.1-flash-lite",
 )
 CSV_NAME = "compare_models.csv"
@@ -58,9 +60,9 @@ COLUMNS = (
 
 
 def compare(
-    ctx: EvalContext, writers: tuple[str, ...] = WRITERS
+    ctx: EvalContext, writers: tuple[str, ...] = WRITERS, profile: str = "free"
 ) -> list[dict[str, Any]]:
-    base = profile_choices(ctx, "free")
+    base = profile_choices(ctx, profile)  # guard and evaluator
     judge_choice = profile_choices(ctx, "paid")["judge"]
     check_judge_family(judge_choice.model_id, writers)
     expected = load_expected()
@@ -129,9 +131,12 @@ def score_row(
     return row
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
+    profile = parse_profile(
+        argv, "free", description="Writer comparison (profile of guard and evaluator)"
+    )
     ctx = setup()
-    write_csv(CSV_NAME, COLUMNS, compare(ctx))
+    write_csv(CSV_NAME, COLUMNS, compare(ctx, profile=profile))
 
 
 if __name__ == "__main__":

@@ -790,16 +790,48 @@ def free_text(message: str) -> str:
 
 
 def retrieve_rules(
-    findings: list[Finding], message: str = "", index: RuleIndex | None = None
+    findings: list[Finding],
+    message: str = "",
+    index: RuleIndex | None = None,
+    strip_path: bool = True,
 ) -> list[str]:
-    """Rule chunks for the report: every found rule by id, then top-3 BM25 for free text."""
+    """Rule chunks: every found rule by id, then top-3 BM25 for the user's free text.
+
+    A question has no page, so `strip_path=False` keeps every word of it in the query
+    (a quoted word such as "alt" would otherwise be taken for a path and dropped).
+    """
     index = index or rule_index()
     by_id = dict(zip(index.ids, index.texts, strict=True))
     wanted: list[str] = []
     for f in findings:
         if f["rule_id"] in by_id and f["rule_id"] not in wanted:
             wanted.append(f["rule_id"])
-    for rule_id in index.search(free_text(message)):
+    query = free_text(message) if strip_path else norm(message)
+    for rule_id in index.search(query):
         if rule_id not in wanted:
             wanted.append(rule_id)
     return [by_id[i] for i in wanted]
+
+
+RULE_ID = re.compile(r"\b[A-Z0-9]+-(?:\d{2}|INJ)\b", re.IGNORECASE)
+
+
+def mentioned_rule_ids(text: str) -> list[str]:
+    """Rule ids the user names in a question ("what is SEO-07?"), in order, known ids only."""
+    known = load_rules()
+    out: list[str] = []
+    for match in RULE_ID.findall(text):
+        rule_id = match.upper()
+        if rule_id in known and rule_id not in out:
+            out.append(rule_id)
+    return out
+
+
+def chunk_rule_ids(chunks: list[str]) -> list[str]:
+    """The rule ids of retrieved chunks, taken from their `### <id> <title>` heading."""
+    ids: list[str] = []
+    for chunk in chunks:
+        match = RULE_HEADING.match(chunk.splitlines()[0]) if chunk.strip() else None
+        if match:
+            ids.append(match.group(1))
+    return ids

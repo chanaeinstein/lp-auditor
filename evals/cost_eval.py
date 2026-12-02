@@ -18,6 +18,7 @@ from evals.common import (
     EvalContext,
     make_llm,
     money,
+    parse_profile,
     profile_choices,
     run_audit,
     setup,
@@ -87,9 +88,14 @@ def evaluate(
     return rows
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
+    # Without the flag both profiles run, because comparing them is this eval's job.
+    profile = parse_profile(
+        argv, "both", extra=("both",), description="Cost per profile and node"
+    )
+    profiles = PROFILES_UNDER_TEST if profile == "both" else (profile,)
     ctx = setup()
-    write_csv(CSV_NAME, COLUMNS, evaluate(ctx))
+    write_csv(CSV_NAME, COLUMNS, evaluate(ctx, profiles))
 
 
 if __name__ == "__main__":

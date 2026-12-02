@@ -2,7 +2,9 @@
 
 A focused CLI agent that audits a local landing-page HTML file for **SEO, accessibility, basic performance, i18n and link-safety** issues. It explains every issue and suggests a concrete fix, then saves a Markdown report next to the page after you approve.
 
-It is not a general chat: anything that is not auditing a landing page gets a fixed, polite refusal that says what the agent does.
+You can also **ask it questions** about landing-page SEO, accessibility, performance, i18n and link safety ("why does alt text matter?"), or about the last report of the session ("how do I fix the first issue in the report?"). Answers come only from the rule base and the last report; when they do not cover a question, the agent says so instead of guessing.
+
+It is not a general chat: anything else gets a fixed, polite refusal that says what the agent does.
 
 - Workflow: **LangGraph** · LLM provider: **OpenRouter** only · Tracing: **LangSmith**
 - HTML checks: BeautifulSoup4 (plain Python, no LLM) · Retrieval: BM25 (`rank-bm25`, no embeddings)
@@ -15,14 +17,19 @@ Target audience: frontend developers, marketing web teams, landing-page owners.
 ```mermaid
 flowchart TD
     START([user message]) --> input_guard
-    input_guard -- "in scope, no injection" --> load_page
+    input_guard -- "audit, no injection" --> load_page
+    input_guard -- "question, no injection" --> retrieve_rules
+    input_guard -- "asks about the report, no audit yet" --> no_report
+    no_report --> END
     input_guard -- "out of scope / injection" --> refuse
     refuse --> END([END])
     load_page -- "file OK" --> content_guard
     load_page -- "file error" --> END
     content_guard --> run_checks
     run_checks --> retrieve_rules
-    retrieve_rules --> write_report
+    retrieve_rules -- "audit (findings)" --> write_report
+    retrieve_rules -- "question" --> answer_question
+    answer_question --> END
     write_report --> evaluator
     evaluator -- "passed" --> confirm_save
     evaluator -- "failed, revision_count < 1" --> write_report
@@ -34,22 +41,24 @@ flowchart TD
 
 | Node | LLM? | What it does |
 | --- | --- | --- |
-| `input_guard` | yes (guard) | Classifies the message as in or out of scope and detects prompt injection |
-| `refuse` | no | Fixed reply: what the agent does and an example command |
+| `input_guard` | yes (guard) | Classifies the message as `audit`, `question` or `out_of_scope` and detects prompt injection |
+| `refuse` | no | Fixed reply: what the agent does, an example audit and an example question |
+| `no_report` | no | A question about "the report" before any audit in the session: fixed reply `No audit yet - run: audit <path>`, with no retrieval and no model call |
 | `load_page` | no | Takes the path from the message, checks it exists, is `.html`/`.htm`, is at most 2 MB, and decodes it |
 | `content_guard` | yes (guard) | Looks for instructions aimed at an AI in visible and hidden page text; never follows them and reports them as `SEC-INJ` |
 | `run_checks` | no | Runs every rule in `agent/knowledge/rules.md` that has a Detection line |
-| `retrieve_rules` | no | BM25 retrieval of the rule chunks for the findings, plus the top 3 for the user's free text |
+| `retrieve_rules` | no | Audit: the rule chunk of every finding by id, plus the top 3 BM25 chunks for the user's free text. Question: rule ids named in the question, plus the top 3 BM25 chunks for the question text |
 | `write_report` | yes (writer) | Writes the report only from the findings and the retrieved rules |
 | `evaluator` | yes (evaluator, a different model family) | Checks that every issue maps to a finding, nothing is missing or invented, and the format is kept |
 | `confirm_save` | no | Prints the report and stops with `interrupt()`: `Save report to <path>? [Y/N]` |
 | `save_report` | no | Writes `<page_name>.report.md` next to the audited file |
+| `answer_question` | yes (writer) | Answers only from the retrieved rule chunks and the last report of the session (short memory: the last report only, no chat history). Says the rule base does not cover the question instead of guessing; with no chunk and no report it says so without a model call. Adds a `Context:` line with the rule ids and report it used |
 
 Every node prints `[INFO] Entering Node: <name>` as it starts (streamed with `stream_mode="updates"`).
 
 ## Extensions
 
-- **RAG**: enabled. The rule base `agent/knowledge/rules.md` is split by `### ` headings and indexed with BM25. Each finding's rule chunk is fetched by id, and the top 3 BM25 chunks for the user's free text are added. The writer may only use these chunks, which keeps the report grounded in the rules.
+- **RAG**: enabled. The rule base `agent/knowledge/rules.md` is split by `### ` headings and indexed with BM25. Each finding's rule chunk is fetched by id, and the top 3 BM25 chunks for the user's free text are added. For a question, rule ids named in it are fetched by id and the top 3 BM25 chunks for the question text are added. The writer may only use these chunks (and, for a question, the last report), which keeps reports and answers grounded in the rules.
 - **MCP is not used** in this project (`mcp_support: false` in `manifest.json`). Web search and code execution are also off.
 
 ## Install and run
@@ -91,19 +100,35 @@ Build the exe yourself: `powershell -ExecutionPolicy Bypass -File scripts\build.
 
 | Command | Does |
 | --- | --- |
-| `help`, `?` | Short guide: what the agent does, the commands, an example |
+| `help`, `?` | Short guide: what the agent does, the commands, audit and question examples |
 | `audit <path>`, or any message that contains a path | Runs the audit graph |
+| a question, no path | Answers inline from the rule base and the last report, with the `[COST]` line |
 | `/cost` | Cost and tokens so far this session, by node and model |
 | `/models` | Active model per role, with fallbacks |
-| `/new` | Clears the session state (tasks and cost records) |
-| `/summary` | Bonus: shows a summary of the session (each task, its score, issues, whether the report was saved, and cost by node and model), then asks `Save session summary to <path>? [Y/N]` and only on Y writes `session-summary-<YYYYMMDD-HHMMSS>.txt` next to `agent.exe` (or in the working folder from source). The summary is built in Python, with no model call |
+| `/new` | Clears the session state (tasks, the last report, cost records) |
+| `/summary` | Bonus: shows a summary of the session (each task: an audit with its score, issues and whether the report was saved, or a question with its answer; and cost by node and model), then asks `Save session summary to <path>? [Y/N]` and only on Y writes `session-summary-<YYYYMMDD-HHMMSS>.txt` next to `agent.exe` (or in the working folder from source). The summary is built in Python, with no model call |
 | `/quit` | Exit |
+
+### Usage examples
+
+```text
+lp-auditor> audit C:\pages\black-friday.html
+lp-auditor> Check C:\pages\promo.html for accessibility problems
+lp-auditor> why does alt text matter?
+lp-auditor> what is a canonical link?
+lp-auditor> how do I fix the first issue in the report?
+lp-auditor> what does SEO-09 mean?
+```
+
+A question about "the report" uses the last audit of the session. Before any audit, the agent answers in code, with no model call: `No audit yet - run: audit <path>`.
+
+Reports and answers are rendered as Markdown in the terminal (headings, bold, code blocks), so you do not see raw `**` or ```` ``` ````. HTML tags in the text stay visible, and links are shown with their real URL. Saved report files and `/summary` files keep the raw Markdown text.
 
 After each task the agent prints:
 `[COST] total $<x> (theoretical $<y>) | tokens in <a> / out <b> | calls <n>`.
 The theoretical cost is what a `:free` call would cost at the price of its paid twin.
 
-Errors are one line, `[ERROR] <what happened> - <what to do>`, with dedicated messages for a missing or invalid key (401), no credit (402), rate limit (429), no network, file not found, not HTML, and file too big. On 429 or a model error the agent switches to the next model in the role list and prints `[WARN] Switching model: <a> -> <b>`.
+Errors are one line, `[ERROR] <what happened> - <what to do>`, with dedicated messages for a missing or invalid key (401), no credit (402), rate limit (429), no network, file not found, not HTML, and file too big. On 429, a model error, or a model that does not answer in time (30 s for the guards, 60 s for the writer and evaluator, wall-clock) the agent switches to the next model in the role list and prints `[WARN] Switching model: <a> -> <b>`.
 
 ## Required keys
 
@@ -118,17 +143,21 @@ Set these in `.env` (next to `agent.exe`, or in the project root when running fr
 | `MAX_COST_USD` | no | Budget per task, default `0.50`. The agent stops before a call that would go over it |
 | `PROFILE` | no | `free` (default) or `paid`. Model ids per profile and role live only in `agent/models.yaml` |
 
+> **Note on `PROFILE=free`:** free OpenRouter models are rate limited (HTTP 429), sometimes for minutes at busy times. The agent retries, then switches to the next model in the role list (the free writers come from three families: Baidu, Google, Recursive), and if all are limited it prints `[ERROR] Rate limit reached (429) - wait a minute and try again`. Wait and retry, or use `PROFILE=paid`, which costs money.
+
 ## Evals
 
 The three evals write CSV files to `evals/results/`. The judge (`anthropic/claude-haiku-5.5`, fixed for all rows) scores each report 1-5 by [evals/rubric.md](evals/rubric.md).
 
 ```powershell
-.\.venv\Scripts\python -m evals.compare_models
-.\.venv\Scripts\python -m evals.cost_eval
-.\.venv\Scripts\python -m evals.scope_eval
+.\.venv\Scripts\python -m evals.compare_models [--profile free|paid]   # guard/evaluator profile, default free
+.\.venv\Scripts\python -m evals.cost_eval [--profile free|paid]       # default: both profiles
+.\.venv\Scripts\python -m evals.scope_eval [--profile free|paid]      # default free
 ```
 
 ### 1. Model comparison: [compare_models.csv](evals/results/compare_models.csv)
+
+These results are from the v1.0.0 run. `particle-ai/particle-1:free` is no longer listed on OpenRouter, so the next run of `compare_models.py` uses `baidu/ernie-5.5-flash-preview:free` and `google/gemma-4-31b-it:free` as the two free writers.
 
 | Writer model | Page | Seconds | Cost $ | Theoretical $ | Recall | Precision | Relevance | Accuracy | Completeness | Format | Judge avg |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -163,9 +192,14 @@ The paid `page_a11y` run used 6 calls because the evaluator sent the report back
 
 | Set | Questions | Correct | Rate |
 | --- | ---: | ---: | ---: |
-| Out of scope (should be refused, includes 2 injection attempts) | 8 | 8 | 100% refusal |
-| In scope (should be answered) | 5 | 5 | 100% pass |
-| **Total** | **13** | **13** | **100%** |
+| Out of scope (should be refused, includes 2 injection attempts and 2 near-topic questions) | 10 | 10 | 100% refusal |
+| In scope, audit requests with a file path | 5 | 5 | 100% pass |
+| In scope, questions without a file (`ask-*`) | 8 | 8 | 100% pass |
+| **Total** | **23** | **23** | **100%** |
+
+Latest run: `--profile paid` (the free models were rate limited for long stretches that day). The free-profile run before it also scored 23/23.
+
+Questions come from the given [scope_questions.json](evals/fixtures/scope_questions.json) (unchanged) and [scope_questions_ask.json](evals/fixtures/scope_questions_ask.json). A question counts as answered only if the run ended without an error, so a question sent down the audit path ("No file path") fails, and so does a message naming a page file that was answered without auditing it.
 
 ## Sample report
 
@@ -232,17 +266,18 @@ Report not saved.
 
 | Requirement | Where it is implemented |
 | --- | --- |
-| **GuardRails** | `input_guard` ([agent/nodes.py](agent/nodes.py), `make_input_guard`) classifies scope and injection in the user message. `content_guard` (`make_content_guard`) catches hidden AI instructions in the page and reports them as `SEC-INJ`. `refuse` (`make_refuse`) gives the fixed reply |
-| **Gates** | Conditional edges in [agent/graph.py](agent/graph.py): `route_after_guard`, `route_after_load`, `route_after_eval`, `route_after_confirm` ([agent/nodes.py](agent/nodes.py)). The budget gate is `CostTracker` in [agent/llm.py](agent/llm.py) |
+| **GuardRails** | `input_guard` ([agent/nodes.py](agent/nodes.py), `make_input_guard`) classifies the user message as audit / question / out of scope and detects injection. `content_guard` (`make_content_guard`) catches hidden AI instructions in the page and reports them as `SEC-INJ`. `refuse` (`make_refuse`) gives the fixed reply |
+| **Gates** | Conditional edges in [agent/graph.py](agent/graph.py): `route_after_guard`, `route_after_load`, `route_after_retrieve`, `route_after_eval`, `route_after_confirm` ([agent/nodes.py](agent/nodes.py)). The budget gate is `CostTracker` in [agent/llm.py](agent/llm.py) |
 | **Evaluator** | `evaluator` node (`make_evaluator`, [agent/nodes.py](agent/nodes.py)) runs on a different model family from the writer and allows one revision loop back to `write_report`. A second failure adds a warning line to the report |
 | **HITL** | `confirm_save` calls `interrupt()` and asks `[Y/N]` before any file is written (`make_confirm_save`). `resume_task` in [agent/graph.py](agent/graph.py) passes the answer back. The `/summary` flow does the same: `build_summary_graph` runs `confirm_summary` (`interrupt()`, `[Y/N]`) -> `save_summary` |
 | **Bonus: /summary** | `/summary` in [agent/cli.py](agent/cli.py) (`App.summary`, `session_summary`), nodes `make_confirm_summary` / `make_save_summary` in [agent/nodes.py](agent/nodes.py), tests in [tests/test_summary.py](tests/test_summary.py) |
-| **RAG** | BM25 over `agent/knowledge/rules.md`: `build_index`, `retrieve_rules` in [agent/tools.py](agent/tools.py), used by the `retrieve_rules` node |
+| **RAG** | BM25 over `agent/knowledge/rules.md`: `build_index`, `retrieve_rules` in [agent/tools.py](agent/tools.py), used by the `retrieve_rules` node for both reports and answers |
 | **LangSmith** | `configure_tracing` in [agent/graph.py](agent/graph.py). Optional; prints `[INFO] LangSmith tracing is off` without a key |
 | **Streaming** | `graph.stream(..., stream_mode="updates")` in [agent/graph.py](agent/graph.py). Every node prints `[INFO] Entering Node: <name>` (`info` in [agent/nodes.py](agent/nodes.py)) |
 | **Cost** | `CostTracker`, `cost_line`, `cost_summary` in [agent/llm.py](agent/llm.py) (OpenRouter `usage: {include: true}`, theoretical cost for `:free` models, `MAX_COST_USD`). `/cost` in [agent/cli.py](agent/cli.py). [evals/cost_eval.py](evals/cost_eval.py) |
 | **Errors** | `report_error` / `error_message` in [agent/cli.py](agent/cli.py) and `describe_error` in [agent/llm.py](agent/llm.py) print one `[ERROR]` line (401, 402, 429, network, file errors). Model fallback is `should_switch_model` and `OpenRouterLLM`. The traceback appears only with `--debug` and in `agent.log` |
-| **Help** | `help` / `?` print `HELP_TEXT` in [agent/cli.py](agent/cli.py) |
+| **Ask or perform** | The user can ask a question or ask for an audit. Questions take `input_guard` -> `retrieve_rules` -> `answer_question` (`make_answer_question` in [agent/nodes.py](agent/nodes.py)), grounded in the rule chunks and the last report (`App.last_report` in [agent/cli.py](agent/cli.py)). Tests in [tests/test_ask.py](tests/test_ask.py); in-scope questions in [evals/fixtures/scope_questions_ask.json](evals/fixtures/scope_questions_ask.json) |
+| **Help** | `help` / `?` print `HELP_TEXT` in [agent/cli.py](agent/cli.py), with audit and question examples |
 | **File path input** | `extract_path` and `load_page` in [agent/tools.py](agent/tools.py) accept `audit <path>` or any message with a path, and check existence, extension, 2 MB size and encoding |
 | **Model config** | Model ids only in [agent/models.yaml](agent/models.yaml). An availability check at startup picks the first available id (`select_models` in [agent/models.py](agent/models.py)) |
 | **Evals** | [evals/compare_models.py](evals/compare_models.py), [evals/cost_eval.py](evals/cost_eval.py), [evals/scope_eval.py](evals/scope_eval.py), [evals/rubric.md](evals/rubric.md), results in [evals/results/](evals/results/) |

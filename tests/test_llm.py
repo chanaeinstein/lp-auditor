@@ -13,6 +13,7 @@ from agent.llm import (
     UsageRecord,
     build_chat_model,
     cost_line,
+    cost_summary,
     describe_error,
 )
 from agent.models import ModelChoice, Price
@@ -116,3 +117,22 @@ def test_describe_error_lines(exc: BaseException, expected: str) -> None:
     line = describe_error(exc)
     assert expected in line
     assert " - " in line
+
+
+def test_cost_summary_has_one_row_per_node_and_model_across_tasks() -> None:
+    def rec(node: str, model: str) -> UsageRecord:
+        return UsageRecord(node, model, 100, 10, 0.0, 0.001)
+
+    records = [
+        rec("content_guard", "g:free"),
+        rec("write_report", "w:free"),
+        rec("content_guard", "g:free"),  # a second task, same node and model
+        rec("write_report", "w:free"),
+        rec("write_report", "w2:free"),  # after a fallback: another model, own row
+    ]
+    rows = cost_summary(records).splitlines()[1:-1]
+    assert len(rows) == 3
+    content = [r for r in rows if r.startswith("content_guard")]
+    assert len(content) == 1
+    assert content[0].split()[2] == "2"  # calls
+    assert len([r for r in rows if r.startswith("write_report")]) == 2
