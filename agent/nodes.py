@@ -191,14 +191,19 @@ def route_after_guard(state: AuditState) -> str:
 
     A message that names an .html/.htm file is an audit whatever the model said
     ("is page.html ready for launch?" can only be answered by auditing that page).
+    A message about "the report" before any audit gets the fixed `no_report` reply:
+    there is nothing to ground an answer on, so no retrieval and no model call.
     An "audit" with no path while a report exists is a follow-up about that report
     ("review the report again"), so it takes the question path instead of failing.
     """
     if state.get("injection_in_message") or not state.get("in_scope"):
         return "refuse"
-    path = extract_path(state.get("user_message", ""))
+    message = state.get("user_message", "")
+    path = extract_path(message)
     if path is not None and HTML_FILE.search(path):
         return "load_page"
+    if not state.get("last_report", "").strip() and REPORT_REFERENCE.search(message):
+        return "no_report"
     if state.get("intent", AUDIT) == AUDIT and (
         path is not None or not state.get("last_report", "").strip()
     ):
@@ -207,6 +212,25 @@ def route_after_guard(state: AuditState) -> str:
 
 
 HTML_FILE = re.compile(r"\.html?$", re.IGNORECASE)
+# "the report", "my audit report", "the last audit": the message points at an
+# earlier audit of this session, not at a topic.
+REPORT_REFERENCE = re.compile(
+    r"\b(?:the|this|that|my|your|last|previous|latest)\s+(?:audit\s+)?report\b"
+    r"|\b(?:last|previous|latest)\s+audit\b",
+    re.IGNORECASE,
+)
+NO_AUDIT_TEXT = (
+    "No audit yet - run: audit <path>\n"
+    "Example: audit C:\\pages\\black-friday.html, then ask about its report."
+)
+
+
+def make_no_report(printer: Printer = print) -> Callable[[AuditState], AuditState]:
+    def no_report(state: AuditState) -> AuditState:
+        info("no_report", printer)
+        return {"answer": NO_AUDIT_TEXT, "reply": NO_AUDIT_TEXT}
+
+    return no_report
 
 
 def make_refuse(printer: Printer = print) -> Callable[[AuditState], AuditState]:

@@ -31,8 +31,8 @@ from evals.common import (
 
 # 2 free + 1 paid writer, all listed in agent/models.yaml.
 WRITERS: tuple[str, ...] = (
-    "particle-ai/particle-1:free",
     "baidu/ernie-5.5-flash-preview:free",
+    "google/gemma-4-31b-it:free",
     "google/gemini-3.1-flash-lite",
 )
 CSV_NAME = "compare_models.csv"

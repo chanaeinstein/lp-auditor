@@ -1,6 +1,6 @@
 """LangGraph workflow (docs/SPEC.md section 4).
 
-START -> input_guard -> refuse | load_page | retrieve_rules.
+START -> input_guard -> refuse | no_report | load_page | retrieve_rules.
 Audit: load_page -> content_guard -> run_checks -> retrieve_rules -> write_report
 -> evaluator (-> write_report once) -> confirm_save -> save_report | END.
 Question: retrieve_rules -> answer_question -> END.
@@ -31,6 +31,7 @@ from agent.nodes import (
     make_evaluator,
     make_input_guard,
     make_load_page,
+    make_no_report,
     make_refuse,
     make_retrieve_rules,
     make_run_checks,
@@ -67,6 +68,7 @@ def build_graph(
     graph = StateGraph(AuditState)
     graph.add_node("input_guard", make_input_guard(guard_llm, printer))
     graph.add_node("refuse", make_refuse(printer))
+    graph.add_node("no_report", make_no_report(printer))
     graph.add_node("load_page", make_load_page(printer))
     graph.add_node("content_guard", make_content_guard(guard_llm, printer))
     graph.add_node("run_checks", make_run_checks(printer))
@@ -83,11 +85,13 @@ def build_graph(
         route_after_guard,
         {
             "refuse": "refuse",
+            "no_report": "no_report",
             "load_page": "load_page",
             "retrieve_rules": "retrieve_rules",
         },
     )
     graph.add_edge("refuse", END)
+    graph.add_edge("no_report", END)
     graph.add_conditional_edges(
         "load_page", route_after_load, {"end": END, "content_guard": "content_guard"}
     )

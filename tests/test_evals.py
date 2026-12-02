@@ -206,7 +206,7 @@ def test_fixed_choice_has_no_fallback_and_ignores_env_profile(monkeypatch) -> No
         for e in r
     }
     ctx = common.EvalContext("k", config, available, 0.5)
-    choice = common.fixed_choice(ctx, "writer", "particle-ai/particle-1:free")
+    choice = common.fixed_choice(ctx, "writer", "baidu/ernie-5.5-flash-preview:free")
     assert choice.fallbacks == ()
     assert common.profile_choices(ctx, "free")["writer"].model_id.endswith(":free")
 

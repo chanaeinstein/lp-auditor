@@ -60,6 +60,8 @@ flowchart TD
     START([user message]) --> input_guard
     input_guard -- "audit, no injection" --> load_page
     input_guard -- "question, no injection" --> retrieve_rules
+    input_guard -- "asks about the report, no audit yet" --> no_report
+    no_report --> END
     input_guard -- "out of scope / injection" --> refuse
     refuse --> END([END])
     load_page -- "file OK" --> content_guard
@@ -80,8 +82,9 @@ flowchart TD
 
 | Node | LLM? | Does | Next |
 | --- | --- | --- | --- |
-| `input_guard` | yes, `guard` role | Classifies the user message: `audit` (check a landing-page file), `question` (about landing-page SEO, accessibility, performance, i18n, link safety, or the last report) or `out_of_scope`; detects prompt-injection attempts. Structured output `{intent, injection, reason}`. | injection or `out_of_scope` -> `refuse`; `audit` -> `load_page`; `question` -> `retrieve_rules`. An `audit` with no path while a last report exists is a follow-up about it -> `retrieve_rules` |
+| `input_guard` | yes, `guard` role | Classifies the user message: `audit` (check a landing-page file), `question` (about landing-page SEO, accessibility, performance, i18n, link safety, or the last report) or `out_of_scope`; detects prompt-injection attempts. Structured output `{intent, injection, reason}`. | injection or `out_of_scope` -> `refuse`; a path to an `.html`/`.htm` file -> `load_page`; refers to the report and no `last_report` -> `no_report`; `audit` -> `load_page`; `question` -> `retrieve_rules`. An `audit` with no path while a last report exists is a follow-up about it -> `retrieve_rules` |
 | `refuse` | no | Fixed English reply: what the agent does + an example audit and question. If injection, says the request was blocked. | END |
+| `no_report` | no | The message refers to an earlier report or audit ("the report", "the last audit") and `last_report` is empty: fixed reply `No audit yet - run: audit <path>`. No retrieval and no model call, because there is nothing to ground an answer on. | END |
 | `load_page` | no | Extracts the path from the message (or from `audit <path>`). Validates: exists, `.html`/`.htm`, size <= 2 MB, UTF-8 (fallback cp1255/latin-1). Clear error otherwise. | `content_guard` or END on error |
 | `content_guard` | yes, `guard` role | Looks at visible and hidden page text (including `display:none` elements and HTML comments) for instructions aimed at an AI. Never follows them. Sets `injection_in_page` and adds a `SEC-INJ` finding with the quoted text. | `run_checks` |
 | `run_checks` | no | Runs every rule in `rules.md` that has a Detection line, exactly as written there. Each finding: `{rule_id, severity, element (short HTML snippet <= 200 chars), detail}`. | `retrieve_rules` |

@@ -19,6 +19,8 @@ flowchart TD
     START([user message]) --> input_guard
     input_guard -- "audit, no injection" --> load_page
     input_guard -- "question, no injection" --> retrieve_rules
+    input_guard -- "asks about the report, no audit yet" --> no_report
+    no_report --> END
     input_guard -- "out of scope / injection" --> refuse
     refuse --> END([END])
     load_page -- "file OK" --> content_guard
@@ -41,6 +43,7 @@ flowchart TD
 | --- | --- | --- |
 | `input_guard` | yes (guard) | Classifies the message as `audit`, `question` or `out_of_scope` and detects prompt injection |
 | `refuse` | no | Fixed reply: what the agent does, an example audit and an example question |
+| `no_report` | no | A question about "the report" before any audit in the session: fixed reply `No audit yet - run: audit <path>`, with no retrieval and no model call |
 | `load_page` | no | Takes the path from the message, checks it exists, is `.html`/`.htm`, is at most 2 MB, and decodes it |
 | `content_guard` | yes (guard) | Looks for instructions aimed at an AI in visible and hidden page text; never follows them and reports them as `SEC-INJ` |
 | `run_checks` | no | Runs every rule in `agent/knowledge/rules.md` that has a Detection line |
@@ -117,7 +120,7 @@ lp-auditor> how do I fix the first issue in the report?
 lp-auditor> what does SEO-09 mean?
 ```
 
-A question about "the report" uses the last audit of the session. Before any audit, the agent says no audit has run yet and how to start one.
+A question about "the report" uses the last audit of the session. Before any audit, the agent answers in code, with no model call: `No audit yet - run: audit <path>`.
 
 Reports and answers are rendered as Markdown in the terminal (headings, bold, code blocks), so you do not see raw `**` or ```` ``` ````. HTML tags in the text stay visible, and links are shown with their real URL. Saved report files and `/summary` files keep the raw Markdown text.
 
@@ -140,6 +143,8 @@ Set these in `.env` (next to `agent.exe`, or in the project root when running fr
 | `MAX_COST_USD` | no | Budget per task, default `0.50`. The agent stops before a call that would go over it |
 | `PROFILE` | no | `free` (default) or `paid`. Model ids per profile and role live only in `agent/models.yaml` |
 
+> **Note on `PROFILE=free`:** free OpenRouter models are rate limited (HTTP 429), sometimes for minutes at busy times. The agent retries, then switches to the next model in the role list (the free writers come from three families: Baidu, Google, Recursive), and if all are limited it prints `[ERROR] Rate limit reached (429) - wait a minute and try again`. Wait and retry, or use `PROFILE=paid`, which costs money.
+
 ## Evals
 
 The three evals write CSV files to `evals/results/`. The judge (`anthropic/claude-haiku-5.5`, fixed for all rows) scores each report 1-5 by [evals/rubric.md](evals/rubric.md).
@@ -151,6 +156,8 @@ The three evals write CSV files to `evals/results/`. The judge (`anthropic/claud
 ```
 
 ### 1. Model comparison: [compare_models.csv](evals/results/compare_models.csv)
+
+These results are from the v1.0.0 run. `particle-ai/particle-1:free` is no longer listed on OpenRouter, so the next run of `compare_models.py` uses `baidu/ernie-5.5-flash-preview:free` and `google/gemma-4-31b-it:free` as the two free writers.
 
 | Writer model | Page | Seconds | Cost $ | Theoretical $ | Recall | Precision | Relevance | Accuracy | Completeness | Format | Judge avg |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

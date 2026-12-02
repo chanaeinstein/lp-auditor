@@ -15,6 +15,7 @@ from agent import cli
 from agent import graph as graph_mod
 from agent.nodes import (
     ANSWER_PROMPT,
+    NO_AUDIT_TEXT,
     NOT_COVERED_TEXT,
     REFUSE_TEXT,
     GuardVerdict,
@@ -213,6 +214,41 @@ def test_follow_up_without_rules_still_answers_from_the_report(make_llm) -> None
     )
     assert len(writer_chat.calls) == 1
     assert updates[-1][1]["reply"].endswith("Context: last audit report")
+
+
+def test_report_question_before_any_audit_is_answered_in_code(make_llm) -> None:
+    updates, lines, writer_chat = _run(
+        make_llm, [QUESTION], [], "how do I fix the first issue in the report?"
+    )
+    assert [node for node, _ in updates] == ["input_guard", "no_report"]
+    assert lines == [
+        "[INFO] Entering Node: input_guard",
+        "[INFO] Entering Node: no_report",
+    ]
+    assert writer_chat.calls == []  # no retrieve_rules, no model after the guard
+    assert updates[-1][1]["reply"] == NO_AUDIT_TEXT
+    assert NO_AUDIT_TEXT.startswith("No audit yet - run: audit <path>")
+
+
+def test_report_reference_routing() -> None:
+    def route(message: str, intent: str = "question", report: str = "") -> str:
+        return route_after_guard(
+            {
+                "in_scope": True,
+                "intent": intent,
+                "user_message": message,
+                "last_report": report,
+            }
+        )
+
+    assert route("what did the last audit find?") == "no_report"
+    assert route("review my report again", intent="audit") == "no_report"
+    # With a report in memory the same question is answered from it.
+    assert route("what did the last audit find?", report="# r") == "retrieve_rules"
+    # A general question that mentions reports is not about an earlier audit.
+    assert route("what should a good audit report contain?") == "retrieve_rules"
+    # A page file still wins: it is audited.
+    assert route("is page.html better than the last report?") == "load_page"
 
 
 # --------------------------------------------------------------------------- refusal
