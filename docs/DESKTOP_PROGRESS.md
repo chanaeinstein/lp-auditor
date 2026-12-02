@@ -204,6 +204,6 @@ cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http
 | `npm test` (UI) | 23 עברו |
 | `npm run build` | עבר |
 | `scripts\build_server.ps1` | נבנה (38.6MB) ונבדק |
-| `scripts\build.ps1` (`agent.exe`) | ראה למטה |
+| `scripts\build.ps1` (`agent.exe`) | נבנה (38.1MB) ורץ מתיקייה אחרת עם `help` (בלי קריאה למודל) |
 | GitHub Actions `desktop-build` | ראה למטה |
 | ביקורות אמיתיות | 3 מתוך 5, PROFILE=free, $0 |
