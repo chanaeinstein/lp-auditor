@@ -12,6 +12,14 @@ It is not a general chat: anything else gets a fixed, polite refusal that says w
 
 Target audience: frontend developers, marketing web teams, landing-page owners.
 
+## What's new in 1.1.0
+
+- **Ask questions**: besides audits, ask about landing-page SEO, accessibility, performance, i18n and link safety ("why does alt text matter?"), or about the last report of the session ("how do I fix the first issue in the report?"). Answers come only from the rule base and the last report; when they do not cover a question, the agent says so. A question about "the report" before any audit gets a fixed reply with no model call.
+- **Readable output**: reports and answers are rendered as Markdown in the terminal; saved files keep the raw text.
+- **No more hung calls**: every model call has a wall-clock timeout (30 s guards, 60 s writer and evaluator) and falls back to the next model, like on a rate limit.
+- **Free writers from three families** (Baidu, Google, Recursive), because `particle-1:free` left OpenRouter.
+- **Evals**: `--profile free|paid` flag; the scope eval has 10 new questions without a file (23/23 correct).
+
 ## How it works
 
 ```mermaid
@@ -65,7 +73,7 @@ Every node prints `[INFO] Entering Node: <name>` as it starts (streamed with `st
 
 ### From the exe (Windows, no Python needed)
 
-1. Download `agent.exe` from the [v1.0.0 release](https://github.com/chanaeinstein/lp-auditor/releases/tag/v1.0.0).
+1. Download `agent.exe` from the [v1.1.0 release](https://github.com/chanaeinstein/lp-auditor/releases/tag/v1.1.0) (or the [latest release](https://github.com/chanaeinstein/lp-auditor/releases/latest)).
 2. Optional: put a `.env` file next to `agent.exe` (see [Required keys](#required-keys)). Without it, the agent asks for the OpenRouter key with a hidden prompt.
 3. Run it from a terminal:
 
@@ -281,7 +289,7 @@ Report not saved.
 | **File path input** | `extract_path` and `load_page` in [agent/tools.py](agent/tools.py) accept `audit <path>` or any message with a path, and check existence, extension, 2 MB size and encoding |
 | **Model config** | Model ids only in [agent/models.yaml](agent/models.yaml). An availability check at startup picks the first available id (`select_models` in [agent/models.py](agent/models.py)) |
 | **Evals** | [evals/compare_models.py](evals/compare_models.py), [evals/cost_eval.py](evals/cost_eval.py), [evals/scope_eval.py](evals/scope_eval.py), [evals/rubric.md](evals/rubric.md), results in [evals/results/](evals/results/) |
-| **Delivery** | [scripts/build.ps1](scripts/build.ps1) -> `agent.exe`, GitHub Release `v1.0.0`, [manifest.json](manifest.json) |
+| **Delivery** | [scripts/build.ps1](scripts/build.ps1) -> `agent.exe`, GitHub Releases `v1.0.0` and `v1.1.0`, [manifest.json](manifest.json) |
 | **MCP** | Not used |
 
 ## Project layout
