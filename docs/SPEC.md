@@ -123,7 +123,8 @@ Severities come from `rules.md`. Issues are ordered high -> low.
 - `free` profile: models whose id ends with `:free`. `writer` and `evaluator` must be from different model families.
 - `paid` profile: cheap models (for example a Gemini Flash class model). Used only in evals.
 - `judge` (evals only): one fixed paid model, never the same as the writer under test.
-- On HTTP 429 or a model error: try the next model in the role list, print `[WARN] Switching model: <a> -> <b>`.
+- On HTTP 429, a model error, or a timeout: try the next model in the role list, print `[WARN] Switching model: <a> -> <b>`.
+- Every model call has a wall-clock timeout: 30 s for the `guard` role, 60 s for `writer` and `evaluator` (`ROLE_TIMEOUTS_S` in `agent/llm.py`). The httpx timeout alone is per read, and OpenRouter keeps slow requests alive, so a call could hang for many minutes. A call that times out prints `[WARN] <model> did not answer within <n>s` and is not recorded (OpenRouter reports cost only in the response).
 - Every structured-output call gets one retry on invalid JSON before switching model.
 
 ## 6. Cost tracking
@@ -158,7 +159,7 @@ Errors: one line `[ERROR] <what happened> - <what to do>`. Dedicated messages fo
 
 ## 8. Evals
 
-All results are CSV files in `evals/results/`. Fixtures in `evals/fixtures/` (given): three pages and `expected.json` with the expected rule ids per page.
+All results are CSV files in `evals/results/`. Every eval takes `--profile free|paid` (default `free`; `cost_eval` runs both profiles when the flag is left out, since comparing them is its job). Output is line-buffered, so progress shows while it runs. Fixtures in `evals/fixtures/` (given): three pages and `expected.json` with the expected rule ids per page.
 
 1. `compare_models.py`: run the audit of all three fixture pages with 3 writer models (2 free + 1 paid). Columns: `model, page, seconds, cost_usd, theoretical_cost_usd, recall (expected rule ids found in report), precision (report rule ids that are expected), judge_relevance, judge_accuracy, judge_completeness, judge_format, judge_avg`. The judge model is fixed for all rows and scores 1-5 by `evals/rubric.md`.
 2. `cost_eval.py`: 3 common tasks (the 3 fixture pages), one free and one paid profile. Columns: `profile, page, node, model, tokens_in, tokens_out, cost_usd, theoretical_cost_usd`, plus a total row per task.

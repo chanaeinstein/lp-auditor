@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import httpx
 import openai
 import pytest
@@ -10,6 +13,7 @@ from langchain_core.messages import HumanMessage
 from agent.llm import (
     ApiKeyError,
     CostTracker,
+    ModelTimeoutError,
     OpenRouterLLM,
     UsageRecord,
     build_chat_model,
@@ -193,3 +197,72 @@ def test_cost_summary_groups_by_node_and_model() -> None:
 
 def test_cost_summary_empty_session() -> None:
     assert "No model calls yet" in cost_summary([])
+
+
+# --- wall-clock timeout ----------------------------------------------------------------
+
+
+class SlowChat(FakeChat):
+    """A model that never answers until released: stands in for a hung call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = threading.Event()
+
+    def invoke(self, messages):  # type: ignore[override]
+        self.release.wait(5)
+        return super().invoke(messages)
+
+
+def test_slow_model_times_out_and_switches_to_the_next_model() -> None:
+    slow = SlowChat()
+    chats = {"a/slow:free": slow, "b/fast:free": FakeChat(content="ok")}
+    llm, tracker, warnings, _ = _llm(chats, "a/slow:free", "b/fast:free")
+    llm.timeout_s = 0.2
+    started = time.monotonic()
+    try:
+        assert llm.invoke([HumanMessage("hi")], node="write_report") == "ok"
+    finally:
+        slow.release.set()
+    assert time.monotonic() - started < 2
+    assert warnings == [
+        "[WARN] a/slow:free did not answer within 0.2s",
+        "[WARN] Switching model: a/slow:free -> b/fast:free",
+    ]
+    # Only the call that answered is recorded.
+    assert [r.model for r in tracker.records] == ["b/fast:free"]
+
+
+def test_timeout_on_the_last_model_is_one_clear_error() -> None:
+    slow = SlowChat()
+    llm, tracker, _, _ = _llm({"a/slow:free": slow}, "a/slow:free")
+    llm.timeout_s = 0.2
+    try:
+        with pytest.raises(ModelTimeoutError) as caught:
+            llm.invoke([HumanMessage("hi")], node="answer_question")
+    finally:
+        slow.release.set()
+    assert describe_error(caught.value).startswith(
+        "The model did not answer within 0.2s - "
+    )
+    assert tracker.records == []
+
+
+def test_timeout_per_role() -> None:
+    tracker = CostTracker()
+
+    def make(role: str) -> OpenRouterLLM:
+        choice = ModelChoice(role, "x/y:free", Price(), Price())
+        return OpenRouterLLM("k", choice, tracker, chat_factory=lambda k, c: FakeChat())
+
+    assert make("guard").timeout_s == 30
+    assert make("writer").timeout_s == 60
+    assert make("evaluator").timeout_s == 60
+
+
+def test_errors_inside_the_deadline_thread_reach_the_caller() -> None:
+    error = _status_error(openai.RateLimitError, 429)
+    llm, _, _, _ = _llm({"a/one:free": FakeChat(error=error)}, "a/one:free")
+    with pytest.raises(openai.RateLimitError):
+        llm.invoke([HumanMessage("hi")], node="write_report")
+    assert should_switch_model(ModelTimeoutError("m", 1))

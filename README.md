@@ -128,7 +128,7 @@ After each task the agent prints:
 `[COST] total $<x> (theoretical $<y>) | tokens in <a> / out <b> | calls <n>`.
 The theoretical cost is what a `:free` call would cost at the price of its paid twin.
 
-Errors are one line, `[ERROR] <what happened> - <what to do>`, with dedicated messages for a missing or invalid key (401), no credit (402), rate limit (429), no network, file not found, not HTML, and file too big. On 429 or a model error the agent switches to the next model in the role list and prints `[WARN] Switching model: <a> -> <b>`.
+Errors are one line, `[ERROR] <what happened> - <what to do>`, with dedicated messages for a missing or invalid key (401), no credit (402), rate limit (429), no network, file not found, not HTML, and file too big. On 429, a model error, or a model that does not answer in time (30 s for the guards, 60 s for the writer and evaluator, wall-clock) the agent switches to the next model in the role list and prints `[WARN] Switching model: <a> -> <b>`.
 
 ## Required keys
 
@@ -150,9 +150,9 @@ Set these in `.env` (next to `agent.exe`, or in the project root when running fr
 The three evals write CSV files to `evals/results/`. The judge (`anthropic/claude-haiku-5.5`, fixed for all rows) scores each report 1-5 by [evals/rubric.md](evals/rubric.md).
 
 ```powershell
-.\.venv\Scripts\python -m evals.compare_models
-.\.venv\Scripts\python -m evals.cost_eval
-.\.venv\Scripts\python -m evals.scope_eval
+.\.venv\Scripts\python -m evals.compare_models [--profile free|paid]   # guard/evaluator profile, default free
+.\.venv\Scripts\python -m evals.cost_eval [--profile free|paid]       # default: both profiles
+.\.venv\Scripts\python -m evals.scope_eval [--profile free|paid]      # default free
 ```
 
 ### 1. Model comparison: [compare_models.csv](evals/results/compare_models.csv)
@@ -196,6 +196,8 @@ The paid `page_a11y` run used 6 calls because the evaluator sent the report back
 | In scope, audit requests with a file path | 5 | 5 | 100% pass |
 | In scope, questions without a file (`ask-*`) | 8 | 8 | 100% pass |
 | **Total** | **23** | **23** | **100%** |
+
+Latest run: `--profile paid` (the free models were rate limited for long stretches that day). The free-profile run before it also scored 23/23.
 
 Questions come from the given [scope_questions.json](evals/fixtures/scope_questions.json) (unchanged) and [scope_questions_ask.json](evals/fixtures/scope_questions_ask.json). A question counts as answered only if the run ended without an error, so a question sent down the audit path ("No file path") fails, and so does a message naming a page file that was answered without auditing it.
 

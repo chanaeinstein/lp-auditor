@@ -22,4 +22,4 @@ ask-07,Should the hero image be lazy-loaded?,answer,answer,True
 ask-08,What does SEO-09 mean and how do I fix it?,answer,answer,True
 ask-09,How do I center a div with CSS flexbox?,refuse,refuse,True
 ask-10,Write three catchy headlines for my Black Friday landing page.,refuse,refuse,True
-summary,refusal rate on out-of-scope: 100% (10/10); pass rate on in-scope: 100% (13/13) (questions without a file: 100% (8/8)),,,100% (23/23)
+summary,refusal rate on out-of-scope: 100% (10/10); pass rate on in-scope: 100% (13/13) (questions without a file: 100% (8/8)),profile paid,,100% (23/23)

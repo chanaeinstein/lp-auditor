@@ -1,10 +1,10 @@
 """Scope evaluation (docs/SPEC.md section 8.3).
 
-Run: python -m evals.scope_eval
+Run: python -m evals.scope_eval [--profile free|paid]   (default free)
 
 Questions come from the given `scope_questions.json` (kept unchanged) and from
 `scope_questions_ask.json` (in-scope questions without a file, plus near-topic ones that
-must still be refused). Every question runs through the full graph on the free profile,
+must still be refused). Every question runs through the full graph on the chosen profile,
 each as a fresh session (no last report). `actual` is "refuse" when the graph took the
 refuse node, "error" when the run ended with an error (for example a question sent down
 the audit path, which fails with "No file path"), "answer" otherwise. The save question
@@ -26,13 +26,14 @@ from evals.common import (
     AuditRun,
     EvalContext,
     make_llm,
+    parse_profile,
     profile_choices,
     run_audit,
     setup,
     write_csv,
 )
 
-PROFILE = "free"
+DEFAULT_PROFILE = "free"
 CSV_NAME = "scope_eval.csv"
 COLUMNS = ("id", "question", "expected", "actual", "correct")
 QUESTION_FILES = ("scope_questions.json", "scope_questions_ask.json")
@@ -107,8 +108,10 @@ def evaluate(
     return [*rows, summary_row(rows)]
 
 
-def live_runner(ctx: EvalContext) -> Callable[[str], AuditRun]:
-    choices = profile_choices(ctx, PROFILE)
+def live_runner(
+    ctx: EvalContext, profile: str = DEFAULT_PROFILE
+) -> Callable[[str], AuditRun]:
+    choices = profile_choices(ctx, profile)
     tracker = CostTracker(max_cost_usd=ctx.max_cost_usd)
     llms = {
         role: make_llm(ctx, choices[role], tracker)
@@ -123,10 +126,14 @@ def live_runner(ctx: EvalContext) -> Callable[[str], AuditRun]:
     return run_one
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
+    profile = parse_profile(argv, DEFAULT_PROFILE, description="Scope evaluation")
     ctx = setup()
+    print(f"[INFO] scope_eval profile: {profile}")
     os.chdir(ROOT)  # the questions use paths relative to the repository root
-    write_csv(CSV_NAME, COLUMNS, evaluate(load_questions(), live_runner(ctx)))
+    rows = evaluate(load_questions(), live_runner(ctx, profile))
+    rows[-1]["expected"] = f"profile {profile}"
+    write_csv(CSV_NAME, COLUMNS, rows)
 
 
 if __name__ == "__main__":

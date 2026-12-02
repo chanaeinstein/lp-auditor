@@ -1,12 +1,15 @@
 """Shared helpers for the evals: profile setup, one audit run, the judge, CSV output.
 
 The evals choose their profile and models themselves; PROFILE in .env is never read.
+The profile comes from the `--profile` flag (default free).
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
+import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -63,8 +66,29 @@ class EvalContext:
     max_cost_usd: float
 
 
+def parse_profile(
+    argv: Sequence[str] | None = None,
+    default: str = "free",
+    extra: Sequence[str] = (),
+    description: str = "",
+) -> str:
+    """The `--profile` flag of an eval: free (default) or paid, plus any `extra` choice."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument(
+        "--profile",
+        choices=[*PROFILES, *extra],
+        default=default,
+        help=f"model profile from agent/models.yaml (default: {default})",
+    )
+    return parser.parse_args(argv).profile
+
+
 def setup() -> EvalContext:
     """Load .env (key, MAX_COST_USD, LangSmith), the model config and the model list."""
+    # Evals run for minutes, often with output sent to a file: flush every line so
+    # the progress is visible while it runs.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     load_env()
     configure_tracing()
     config = load_config()

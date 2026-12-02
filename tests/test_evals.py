@@ -388,3 +388,17 @@ def test_compare_csv_has_spec_columns(tmp_path) -> None:
     path = common.write_csv("c.csv", compare_models.COLUMNS, [], folder=tmp_path)
     with path.open(encoding="utf-8") as handle:
         assert next(csv.reader(handle))[: len(spec)] == spec
+
+
+def test_profile_flag_defaults_to_free_and_accepts_paid() -> None:
+    assert common.parse_profile([]) == "free"
+    assert common.parse_profile(["--profile", "paid"]) == "paid"
+    with pytest.raises(SystemExit):
+        common.parse_profile(["--profile", "cheap"])
+
+
+def test_cost_eval_profile_flag_defaults_to_both() -> None:
+    assert common.parse_profile([], "both", extra=("both",)) == "both"
+    assert common.parse_profile(["--profile", "free"], "both", extra=("both",)) == (
+        "free"
+    )
