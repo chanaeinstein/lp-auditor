@@ -1,9 +1,11 @@
 """LangGraph workflow (docs/SPEC.md section 4).
 
-START -> input_guard -> refuse | load_page -> content_guard -> run_checks
--> retrieve_rules -> write_report -> evaluator (-> write_report once) -> confirm_save
--> save_report | END. `confirm_save` stops the graph with `interrupt()`; the caller
-resumes it with `resume_task`.
+START -> input_guard -> refuse | load_page | retrieve_rules.
+Audit: load_page -> content_guard -> run_checks -> retrieve_rules -> write_report
+-> evaluator (-> write_report once) -> confirm_save -> save_report | END.
+Question: retrieve_rules -> answer_question -> END.
+`confirm_save` stops the graph with `interrupt()`; the caller resumes it with
+`resume_task`.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from agent.nodes import (
     ChatLLM,
     Printer,
     SummaryState,
+    make_answer_question,
     make_confirm_save,
     make_confirm_summary,
     make_content_guard,
@@ -39,6 +42,7 @@ from agent.nodes import (
     route_after_eval,
     route_after_guard,
     route_after_load,
+    route_after_retrieve,
 )
 
 RUN_NAME = "lp-audit"
@@ -65,12 +69,19 @@ def build_graph(
     graph.add_node("retrieve_rules", make_retrieve_rules(printer))
     graph.add_node("write_report", make_write_report(writer_llm, printer))
     graph.add_node("evaluator", make_evaluator(evaluator_llm, printer))
+    graph.add_node("answer_question", make_answer_question(writer_llm, printer))
     graph.add_node("confirm_save", make_confirm_save(printer))
     graph.add_node("save_report", make_save_report(printer))
 
     graph.add_edge(START, "input_guard")
     graph.add_conditional_edges(
-        "input_guard", route_after_guard, {"refuse": "refuse", "load_page": "load_page"}
+        "input_guard",
+        route_after_guard,
+        {
+            "refuse": "refuse",
+            "load_page": "load_page",
+            "retrieve_rules": "retrieve_rules",
+        },
     )
     graph.add_edge("refuse", END)
     graph.add_conditional_edges(
@@ -78,7 +89,12 @@ def build_graph(
     )
     graph.add_edge("content_guard", "run_checks")
     graph.add_edge("run_checks", "retrieve_rules")
-    graph.add_edge("retrieve_rules", "write_report")
+    graph.add_conditional_edges(
+        "retrieve_rules",
+        route_after_retrieve,
+        {"write_report": "write_report", "answer_question": "answer_question"},
+    )
+    graph.add_edge("answer_question", END)
     graph.add_edge("write_report", "evaluator")
     graph.add_conditional_edges(
         "evaluator",
@@ -134,10 +150,21 @@ def _updates(
 
 
 def stream_task(
-    graph: Any, user_message: str, thread_id: str | None = None
+    graph: Any,
+    user_message: str,
+    thread_id: str | None = None,
+    last_report: str = "",
 ) -> Iterator[tuple[str, Any]]:
-    """Run one task. Stops early with an (INTERRUPT, value) item when it needs the user."""
-    initial: AuditState = {"user_message": user_message, "revision_count": 0}
+    """Run one task. Stops early with an (INTERRUPT, value) item when it needs the user.
+
+    `last_report` is the session's short memory: only the last audit report, no chat
+    history, so a question can refer to it.
+    """
+    initial: AuditState = {
+        "user_message": user_message,
+        "revision_count": 0,
+        "last_report": last_report,
+    }
     yield from _updates(graph, initial, thread_id or new_thread_id())
 
 

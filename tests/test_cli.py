@@ -51,8 +51,8 @@ def test_empty_line_is_ignored(make_llm) -> None:
 SEO_PAGE = (
     Path(__file__).resolve().parent.parent / "evals" / "fixtures" / "page_seo.html"
 )
-IN_SCOPE = '{"in_scope": true, "injection": false, "reason": "audit"}'
-OUT_OF_SCOPE = '{"in_scope": false, "injection": false, "reason": "weather"}'
+IN_SCOPE = '{"intent": "audit", "injection": false, "reason": "audit"}'
+OUT_OF_SCOPE = '{"intent": "out_of_scope", "injection": false, "reason": "weather"}'
 
 
 class ScriptedChat(FakeChat):

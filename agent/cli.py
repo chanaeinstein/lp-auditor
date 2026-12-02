@@ -59,18 +59,27 @@ COMMAND = re.compile(r"/[a-z]+")
 HELP_TEXT = """\
 LP Auditor Agent - audits a local landing-page HTML file for SEO, accessibility,
 basic performance, i18n and link-safety issues, and writes a fix report.
+You can also ask questions on those topics or on the last report of this session.
 
 Commands:
   help, ?        Show this guide
   audit <path>   Audit a landing-page HTML file (or any message with a path)
+  <question>     Ask about landing-page SEO, accessibility, performance, i18n,
+                 link safety, or the last audit report
   /cost          Cost and tokens so far this session, by node and model
   /models        Active model per role
-  /new           Clear the session (tasks, cost records, models back to first choice)
+  /new           Clear the session (tasks, last report, cost records, first-choice models)
   /summary       Save a summary of this session to a .txt file (asks [Y/N] first)
   /quit          Exit
 
-Example:
+Audit examples:
   audit C:\\pages\\black-friday.html
+  Check C:\\pages\\promo.html for accessibility problems
+
+Question examples:
+  why does alt text matter?
+  what is a canonical link?
+  how do I fix the first issue in the report?
 
 Start options:
   --debug                      Show tracebacks and write them to agent.log
@@ -186,6 +195,7 @@ class TaskRecord:
     findings: list[dict[str, Any]] = field(default_factory=list)
     saved_path: str = ""
     error: str = ""
+    answer: str = ""
     records: list[UsageRecord] = field(default_factory=list)
 
     @classmethod
@@ -196,6 +206,8 @@ class TaskRecord:
             outcome = "error"
         elif state.get("in_scope") is False or state.get("injection_in_message"):
             outcome = "refused"
+        elif state.get("answer"):
+            outcome = "answered"
         else:
             outcome = "audited"
         return cls(
@@ -205,6 +217,7 @@ class TaskRecord:
             findings=list(state.get("findings", [])),
             saved_path=state.get("saved_path", ""),
             error=state.get("error", ""),
+            answer=state.get("answer", ""),
             records=list(records),
         )
 
@@ -215,6 +228,10 @@ def _task_lines(number: int, task: TaskRecord) -> list[str]:
         lines.append(f"   Result: error - {task.error}")
     elif task.outcome == "refused":
         lines.append("   Result: refused (out of scope or blocked)")
+    elif task.outcome == "answered":
+        lines.append("   Result: answered")
+        lines.append("   Answer:")
+        lines.extend(f"     {line}".rstrip() for line in task.answer.splitlines())
     else:
         passed, total = score(task.findings)
         counts = {
@@ -241,8 +258,11 @@ def session_summary(
     now: datetime,
 ) -> str:
     """Plain-text session summary for /summary. Built in Python, no model call."""
-    by_outcome = {o: sum(t.outcome == o for t in tasks) for o in ("audited", "refused")}
-    errors = len(tasks) - by_outcome["audited"] - by_outcome["refused"]
+    by_outcome = {
+        o: sum(t.outcome == o for t in tasks)
+        for o in ("audited", "answered", "refused")
+    }
+    errors = len(tasks) - sum(by_outcome.values())
     lines = [
         "LP Auditor Agent - session summary",
         f"Created: {now:%Y-%m-%d %H:%M:%S}",
@@ -251,7 +271,8 @@ def session_summary(
         "",
         (
             f"Tasks: {len(tasks)} (audited {by_outcome['audited']}, "
-            f"refused {by_outcome['refused']}, errors {errors})"
+            f"answered {by_outcome['answered']}, refused {by_outcome['refused']}, "
+            f"errors {errors})"
         ),
         "",
     ]
@@ -281,6 +302,8 @@ class App:
     ) -> None:
         self.console = console
         self.tasks: list[TaskRecord] = []
+        # Short memory: only the last audit report, so questions can refer to it.
+        self.last_report = ""
         self.summary_dir = summary_dir or app_dir()
         self.llm = llm
         self.writer_llm = writer_llm or llm
@@ -366,6 +389,7 @@ class App:
     def new_session(self) -> None:
         self.tracker.reset()
         self.tasks.clear()
+        self.last_report = ""
         for role_llm in self._llms().values():
             role_llm.reset_model()
         _out(self.console, "Session cleared.")
@@ -406,7 +430,7 @@ class App:
         ok = False
         thread_id = new_thread_id()
         try:
-            events = stream_task(self.graph, message, thread_id)
+            events = stream_task(self.graph, message, thread_id, self.last_report)
             state = self._drive(self.graph, events, thread_id, RUN_NAME)
         except Exception as exc:  # noqa: BLE001 - every failure becomes one clear line
             state["error"] = error_message(exc)
@@ -416,6 +440,8 @@ class App:
                 error_line(self.console, state["error"])
             else:
                 ok = True
+                if state.get("report"):
+                    self.last_report = state["report"]
                 if state.get("reply"):
                     _out(self.console, state["reply"].strip())
         records = self.tracker.task_records()

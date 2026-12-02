@@ -109,7 +109,7 @@ def test_reset_model_goes_back_to_first_choice() -> None:
 
 
 def test_structured_call_switches_model_after_two_invalid_replies() -> None:
-    good = '{"in_scope": true, "injection": false, "reason": "audit"}'
+    good = '{"intent": "audit", "injection": false, "reason": "audit"}'
     chats = {
         "a/one:free": FakeChat(content="no json"),
         "b/two:free": FakeChat(content=good),
