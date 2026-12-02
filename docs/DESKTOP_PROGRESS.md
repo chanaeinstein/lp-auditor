@@ -179,6 +179,11 @@ cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http
 - מפתח: `.env` עם `OPENROUTER_API_KEY=...` (ואפשר גם `PROFILE=free`) בתיקיית ההתקנה ליד `lp-auditor-server.exe`, או הדבקה של המפתח בחלון (נשמר בזיכרון בלבד).
 - פורט 8765 חייב להיות פנוי. אם יש `python -m agent.api` פתוח, צריך לסגור אותו קודם.
 
+### הערות על ה-CI
+- הריצה הראשונה (`c56b67b`) עברה בלי תיקונים: הבדיקות, ה-sidecar, קימפול ה-Rust והבנייה של Tauri/NSIS. זו הפעם הראשונה ש-`main.rs` קומפל, כי מקומית אין Rust.
+- GitHub מזהיר ש-`actions/checkout@v4`, `setup-node@v4`, `setup-python@v5` ו-`upload-artifact@v4` רצים על Node 20, שיוצא משימוש (בינתיים הם מורצים על Node 24). זו אזהרה ולא כשל. כדאי לעדכן לגרסאות הבאות כשיהיה זמן.
+- את ה-installer עצמו עדיין לא התקנתי והרצתי. זה השלב הבא: להתקין, לפתוח, ולוודא שהחלון עולה, שה-sidecar מגיב ושהוא נסגר עם האפליקציה.
+
 ### בנייה ידנית על מחשב Windows אחר (אם לא רוצים CI)
 1. להתקין Git, Python 3.12, Node 22.12 ומעלה.
 2. להתקין **Visual Studio Build Tools 2022** עם הרכיב "Desktop development with C++" (כולל MSVC ו-Windows SDK).
@@ -205,5 +210,5 @@ cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http
 | `npm run build` | עבר |
 | `scripts\build_server.ps1` | נבנה (38.6MB) ונבדק |
 | `scripts\build.ps1` (`agent.exe`) | נבנה (38.1MB) ורץ מתיקייה אחרת עם `help` (בלי קריאה למודל) |
-| GitHub Actions `desktop-build` | ראה למטה |
+| GitHub Actions `desktop-build` | ירוק בריצה הראשונה ([run 46940262207](https://github.com/chanaeinstein/lp-auditor/actions/runs/46940262207), 7:31 דקות). artifact `lp-auditor-desktop-windows` (43MB) נשמר עד 1.1.2027 |
 | ביקורות אמיתיות | 3 מתוך 5, PROFILE=free, $0 |
