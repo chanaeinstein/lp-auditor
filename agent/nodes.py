@@ -643,10 +643,15 @@ def is_yes(answer: Any) -> bool:
     return str(answer).strip().lower() in ("y", "yes")
 
 
-def make_confirm_save(printer: Printer = print) -> Callable[[AuditState], AuditState]:
+def make_confirm_save(
+    printer: Printer = print, md_printer: Printer | None = None
+) -> Callable[[AuditState], AuditState]:
+    """`md_printer` shows the report (the CLI renders it as Markdown); default: printer."""
+    show_report = md_printer or printer
+
     def confirm_save(state: AuditState) -> AuditState:
         info("confirm_save", printer)
-        printer(state.get("report", "").strip())
+        show_report(state.get("report", "").strip())
         # The graph stops here; the CLI resumes it with the user's answer.
         answer = interrupt({"question": save_question(state["page_path"])})
         approved = is_yes(answer)

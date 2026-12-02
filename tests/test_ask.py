@@ -295,7 +295,9 @@ def test_cli_follow_up_uses_last_report_and_summary_has_qa(make_llm, tmp_path) -
     app.handle("how do I fix the first issue in the report?")
     question_input = writer_chat.calls[1][1].content
     assert app.last_report.strip() in question_input
-    assert follow_up in buffer.getvalue()
+    # On screen the answer is rendered (no backticks); the summary file keeps it raw.
+    assert "Add <title> first (SEO-01)." in buffer.getvalue()
+    assert follow_up not in buffer.getvalue()
 
     assert app.summary(now=datetime(2026, 12, 2, 10, 0, 0)) is True
     saved = next(tmp_path.glob("session-summary-*.txt")).read_text(encoding="utf-8")

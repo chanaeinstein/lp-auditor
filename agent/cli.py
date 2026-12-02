@@ -17,6 +17,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from rich.console import Console
+from rich.markdown import Markdown
 
 from agent.graph import (
     INTERRUPT,
@@ -95,6 +96,38 @@ logger.propagate = False
 def _out(console: Console, text: str, style: str | None = None) -> None:
     """Print text literally: brackets like [COST] must not be read as rich markup."""
     console.print(text, style=style, markup=False, highlight=False, soft_wrap=True)
+
+
+CODE_FENCE = re.compile(r"(^[ \t]*```.*?^[ \t]*```[ \t]*$)", re.MULTILINE | re.DOTALL)
+CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+
+
+def keep_html_visible(text: str) -> str:
+    """Backslash-escape `<` outside code, so raw tags are shown as text.
+
+    rich drops raw HTML from Markdown, and reports and answers quote HTML all the
+    time ("change <h1> to <h2>"): without this the fix itself would vanish.
+    """
+    parts = CODE_FENCE.split(text)
+    for i in range(0, len(parts), 2):  # odd indexes are fenced code blocks
+        pieces: list[str] = []
+        pos = 0
+        for span in CODE_SPAN.finditer(parts[i]):
+            pieces.append(parts[i][pos : span.start()].replace("<", "\\<"))
+            pieces.append(span.group(0))
+            pos = span.end()
+        pieces.append(parts[i][pos:].replace("<", "\\<"))
+        parts[i] = "".join(pieces)
+    return "".join(parts)
+
+
+def _out_markdown(console: Console, text: str) -> None:
+    """Render model-written Markdown (reports, answers) for the terminal.
+
+    hyperlinks=False prints each link's real URL next to its text, so a link in
+    model output cannot hide where it points. rich markup such as [red] stays literal.
+    """
+    console.print(Markdown(keep_html_visible(text), hyperlinks=False))
 
 
 def error_line(console: Console, message: str) -> None:
@@ -322,7 +355,9 @@ class App:
             printer=self._print,
             writer_llm=self.writer_llm,
             evaluator_llm=self.evaluator_llm,
+            md_printer=self._print_markdown,
         )
+        # The session summary stays plain text, on screen and in the saved file.
         self.summary_graph = build_summary_graph(printer=self._print)
 
     def _llms(self) -> dict[str, OpenRouterLLM]:
@@ -335,6 +370,10 @@ class App:
     def _print(self, text: str) -> None:
         if not self._muted:
             _out(self.console, text)
+
+    def _print_markdown(self, text: str) -> None:
+        if not self._muted:
+            _out_markdown(self.console, text)
 
     def confirm(self, question: str) -> bool:
         """Ask a [Y/N] question until the answer is Y or N. End of input means No."""
@@ -442,7 +481,9 @@ class App:
                 ok = True
                 if state.get("report"):
                     self.last_report = state["report"]
-                if state.get("reply"):
+                if state.get("answer"):
+                    _out_markdown(self.console, state["reply"].strip())
+                elif state.get("reply"):
                     _out(self.console, state["reply"].strip())
         records = self.tracker.task_records()
         self.tasks.append(TaskRecord.from_state(message, state, records))

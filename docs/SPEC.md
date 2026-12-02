@@ -147,6 +147,8 @@ Start: `agent.exe` or `python -m agent.cli`. Key from `.env` next to the exe; if
 
 Streaming: `graph.stream(..., stream_mode="updates")`; every node prints `[INFO] Entering Node: <name>`.
 
+Rendering: the report (in `confirm_save`) and answers are rendered as Markdown with `rich` (`hyperlinks=False`, so a link shows its real URL). `<` outside code is escaped first, because `rich` drops raw HTML and a fix often quotes a tag. Everything else (`[INFO]`, `[COST]`, `[ERROR]`, refusals, `/summary`) is printed as plain text. Saved `.report.md` and `/summary` `.txt` files keep the raw text.
+
 Errors: one line `[ERROR] <what happened> - <what to do>`. Dedicated messages for: missing/invalid key (401), no credit (402), rate limit (429), no network, file not found, not HTML, file too big. Traceback only with `--debug` and in `agent.log`.
 
 `--auto` flag: runs one audit non-interactively (`--auto <path> --yes|--no`), used by the evals.

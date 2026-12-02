@@ -119,6 +119,8 @@ lp-auditor> what does SEO-09 mean?
 
 A question about "the report" uses the last audit of the session. Before any audit, the agent says no audit has run yet and how to start one.
 
+Reports and answers are rendered as Markdown in the terminal (headings, bold, code blocks), so you do not see raw `**` or ```` ``` ````. HTML tags in the text stay visible, and links are shown with their real URL. Saved report files and `/summary` files keep the raw Markdown text.
+
 After each task the agent prints:
 `[COST] total $<x> (theoretical $<y>) | tokens in <a> / out <b> | calls <n>`.
 The theoretical cost is what a `:free` call would cost at the price of its paid twin.
