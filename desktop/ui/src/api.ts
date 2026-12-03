@@ -61,11 +61,26 @@ export interface Cost {
   table: string;
 }
 
+/** One structured finding of run_checks (or content_guard), with its rule from rules.md. */
 export interface Finding {
   rule_id: string;
   severity: string;
   element: string;
   detail: string;
+  title: string;
+  why: string;
+  fix: string;
+}
+
+export interface Score {
+  passed: number;
+  total: number;
+}
+
+export interface Sample {
+  id: string;
+  name: string;
+  label: string;
 }
 
 export interface TaskResult {
@@ -92,6 +107,8 @@ export interface TaskResult {
   download_url: string;
   download_name: string;
   findings: Finding[];
+  /** Passed / total checks; null when the page was never checked (a question). */
+  score: Score | null;
   retrieved_rules: string[];
   in_scope: boolean | null;
   injection_in_message: boolean;
@@ -138,6 +155,7 @@ export type TaskEvent = EventBase &
     | { type: "log"; text: string }
     | { type: "warn"; text: string }
     | { type: "rules"; ids: string[] }
+    | { type: "findings"; findings: Finding[]; score: Score }
     | { type: "report"; markdown: string }
     | { type: "interrupt"; question: string; report: string; summary: string }
     | { type: "answer"; approved: boolean }
@@ -151,6 +169,7 @@ export const EVENT_TYPES: TaskEvent["type"][] = [
   "log",
   "warn",
   "rules",
+  "findings",
   "report",
   "interrupt",
   "answer",
@@ -225,6 +244,9 @@ export const api = {
       body: form,
     });
   },
+  samples: () => request<{ samples: Sample[] }>("/api/samples"),
+  auditSample: (id: string) =>
+    post<Started & { page_path: string }>("/api/audit/sample", { id }),
   task: (id: string) => request<TaskResult>(`/api/tasks/${encodeURIComponent(id)}`),
   resume: (id: string, approve: boolean) =>
     post<Started>(`/api/tasks/${encodeURIComponent(id)}/resume`, { approve }),

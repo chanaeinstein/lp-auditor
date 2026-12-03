@@ -9,7 +9,7 @@ const ICONS: Record<Step["status"], string> = {
 };
 
 /** Re-render every `ms` while `on` is true, so a running clock moves. */
-function useTick(on: boolean, ms = 250): number {
+export function useTick(on: boolean, ms = 250): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!on) return;

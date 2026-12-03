@@ -212,3 +212,37 @@ cd ..\..; $env:PROFILE="free"; .venv\Scripts\python -m agent.api   # ואז http
 | `scripts\build.ps1` (`agent.exe`) | נבנה (38.1MB) ורץ מתיקייה אחרת עם `help` (בלי קריאה למודל) |
 | GitHub Actions `desktop-build` | ירוק בריצה הראשונה ([run 46940262207](https://github.com/chanaeinstein/lp-auditor/actions/runs/46940262207), 7:31 דקות). artifact `lp-auditor-desktop-windows` (43MB) נשמר עד 1.1.2027 |
 | ביקורות אמיתיות | 3 מתוך 5, PROFILE=free, $0 |
+
+## שלב 4 - עיצוב מחדש של ה-UI למשתמש חדש (3.12.2026)
+
+### מה השתנה
+- **פריסה**: כותרת עליונה (שם, תג פרופיל, עלות הסשן, Help / Session summary / New session), שרשור שיחה במרכז, תיבת הודעה בתחתית עם Send, כפתור צירוף, וגרירה ושחרור על כל החלון. מתחת לתיבה מופיע רמז Audit/Question (`looksLikeAudit`: קובץ או נתיב `.html`).
+- **מצב ריק**: שורת פתיחה ו-3 דוגמאות. "Audit a sample page" מופיע רק אם השרת מחזיר את `page_a11y` ב-`GET /api/samples`.
+- **שאלה**: בועת משתמש ובועת תשובה (Markdown), ומתחתיה שורת Context קטנה ומעומעמת.
+- **ביקורת**: כרטיס אחד עם ציון גדול, צ'יפים לפי חומרה, ממצאים מקובצים לפי חומרה (כל ממצא נפתח ל-Where / Why / Fix), תיבת Security notes כשיש `SEC-INJ`, שורת התקדמות אחת ("Writing the report... 26s") עם כפתור details, הערות WARN בצבע ענבר, והדוח המלא בתוך `<details>`.
+- **שמירה (HITL)**: כפתורי Save / Don't save בתחתית הכרטיס, עם שורה שמסבירה שדבר לא נכתב עד שבוחרים. `SaveDialog` הוסר.
+- **Under the hood**: פאנל ימני סגור כברירת מחדל, עם השלבים והזמנים, הכללים שנשלפו (RAG), המודלים לפי תפקיד וטבלת העלויות.
+- **שגיאות**: כרטיס אדום עם הכותרת, ההודעה ושורת "What to do".
+- **נגישות**: `lang` ו-`dir` ב-`index.html`, ו-`dir="auto"` על טקסט מהעמוד ומהמודל. יש תוויות לכל פקד, focus גלוי, מלכודת Tab בחלון העזרה, ו-live region להודעות ("The report is ready..."). כותרות ה-Markdown יורדות שתי רמות, כך שבחלון יש h1 אחד.
+
+### API
+- אירוע SSE חדש, `findings`, נשלח מיד אחרי `run_checks` (לפני הדוח ולפני ה-interrupt). הוא מכיל `findings` מובנים (rule_id, severity, element, detail, ובנוסף title/why/fix מ-`rules.md`, בלי מודל) ואת `score`. גם ב-`result` נוספו `findings` המועשרים ו-`score`. ה-UI בונה את הכרטיס מהם, וה-Markdown רק מוצג.
+- `GET /api/samples` ו-`POST /api/audit/sample {"id"}`: מתקבלים רק מזהים מרשימה קבועה, אף פעם לא נתיב (`../.env` מחזיר 404). הדוגמה רצה כמו קובץ שנגרר: עותק זמני, ואחרי Save הדוח יורד כקובץ, כך ששום דבר לא נכתב לתיקיות האפליקציה.
+- `scripts/build_server.ps1` מוסיף את `evals/fixtures/page_a11y.html` ל-`samples/` בתוך ה-exe. ה-installer של Tauri מקבל אותו דרך ה-sidecar.
+- `tauri.conf.json`: `dragDropEnabled: false`. בלי זה Tauri תופס את הגרירה, והעמוד לא מקבל אירוע drop.
+
+### בדיקה עצמית (ה-UI שלנו דרך הסוכן, PROFILE=free, $0)
+ה-UI הבנוי רונדר לשני מצבים (ריק, וכרטיס ביקורת שמחכה ל-Save) ונשמר כ-HTML בתיקייה זמנית.
+- לפני: 18/24 ו-19/24. ממצאים אמיתיים: `A11Y-05` (שדה הקובץ הנסתר בלי label) ו-`SEO-05` (שני h1, כי ה-`#` של הדוח הפך ל-h1). שניהם תוקנו ונוספו להם בדיקות. `A11Y-09` (id כפול) נבע מסקריפט הרינדור ולא מהאפליקציה.
+- אחרי: 21/24 בשני המצבים. נשארו `SEO-02` (כותרת קצרה), `SEO-07` (canonical) ו-`SEO-09` (Open Graph). הם עוסקים בתוצאות חיפוש ובשיתוף ברשתות, ולא רלוונטיים לחלון של אפליקציה, ולכן לא שונו.
+
+## סיכום מצב (סוף שלב 4)
+| בדיקה | תוצאה |
+| --- | --- |
+| `ruff check` + `ruff format --check` | נקי |
+| `pytest` | 393 עברו (67 של ה-API) |
+| `npm test` (UI) | 34 עברו |
+| `npm run build` | עבר |
+| `scripts\build.ps1` (`agent.exe`) | נבנה (38.1MB) |
+| `scripts\build_server.ps1` | נבנה (38.6MB). מתיקייה זמנית: `/api/samples` מחזיר את `page_a11y` מתוך ה-exe, ‏`/` מגיש את ה-UI החדש |
+| בדיקה עצמית של ה-UI | 21/24, ‏$0 |

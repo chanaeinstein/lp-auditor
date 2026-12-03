@@ -1,5 +1,5 @@
 // Pure state of one running task, built from its Server-Sent Events.
-import type { ApiErrorBody, TaskEvent, TaskResult } from "./api";
+import type { ApiErrorBody, Finding, Score, TaskEvent, TaskResult } from "./api";
 
 export type StepStatus = "pending" | "active" | "done" | "skipped";
 
@@ -61,6 +61,9 @@ export interface TaskView {
   question: string;
   summary: string;
   warnings: string[];
+  /** Structured findings and score, from run_checks on (null until it ran). */
+  findings: Finding[] | null;
+  score: Score | null;
   /** Rule ids retrieved by the RAG step (null until it ran). */
   retrieved: string[] | null;
   error: ApiErrorBody | null;
@@ -83,6 +86,8 @@ export function newTask(id: string, kind: "audit" | "summary", mode: Mode = "aud
     question: "",
     summary: "",
     warnings: [],
+    findings: null,
+    score: null,
     retrieved: null,
     error: null,
     result: null,
@@ -142,6 +147,8 @@ export function applyEvent(view: TaskView, event: TaskEvent, clock: number = Dat
       };
     case "rules":
       return { ...next, retrieved: event.ids };
+    case "findings":
+      return { ...next, findings: event.findings, score: event.score };
     case "report":
       return { ...next, report: event.markdown };
     case "warn":
@@ -166,6 +173,8 @@ export function applyEvent(view: TaskView, event: TaskEvent, clock: number = Dat
         status: event.result.status,
         question: "",
         report: event.result.report || view.report,
+        findings: view.findings ?? (event.result.score ? event.result.findings : null),
+        score: view.score ?? event.result.score ?? null,
         retrieved: view.retrieved ?? (event.result.retrieved_rules?.length ? event.result.retrieved_rules : null),
         error: event.result.error ?? view.error,
         result: event.result,
@@ -174,6 +183,46 @@ export function applyEvent(view: TaskView, event: TaskEvent, clock: number = Dat
     default:
       return next;
   }
+}
+
+/** A page is in play: an attached file or an .html path in the text. Only a hint for the
+ * user; the agent's input guard decides what the message really is. */
+export function looksLikeAudit(message: string, hasFile: boolean): boolean {
+  return hasFile || /\.html?\b/i.test(message);
+}
+
+export type ViewKind = "audit" | "question" | "summary";
+
+const QUESTION_NODES = new Set(["answer_question", "refuse", "no_report"]);
+
+/** How a task is shown in the thread: an audit card, a question bubble, or a summary. */
+export function viewKind(view: TaskView): ViewKind {
+  if (view.kind === "summary") return "summary";
+  const result = view.result;
+  if (result && (result.outcome === "refused" || result.answer || result.intent === "question")) {
+    return "question";
+  }
+  if (view.steps.some((s) => QUESTION_NODES.has(s.node) && s.runs > 0)) return "question";
+  if (view.findings || view.steps.some((s) => s.node === "load_page")) return "audit";
+  return "question";
+}
+
+/** The step to name in the one-line progress: the active one, else the last that ran. */
+export function currentStep(steps: Step[]): Step | null {
+  const active = steps.find((s) => s.status === "active");
+  if (active) return active;
+  const ran = steps.filter((s) => s.startedAt !== undefined);
+  return ran.length ? ran.reduce((a, b) => (b.startedAt! >= a.startedAt! ? b : a)) : null;
+}
+
+/** Wall time from the first step entered to the last step finished (or now). */
+export function totalElapsed(steps: Step[], now: number): number {
+  const started = steps.map((s) => s.startedAt).filter((t): t is number => t !== undefined);
+  if (!started.length) return 0;
+  const live = steps.some((s) => s.status === "active" && s.endedAt === undefined);
+  const ended = steps.map((s) => s.endedAt).filter((t): t is number => t !== undefined);
+  const end = live || !ended.length ? Math.max(now, ...ended) : Math.max(...ended);
+  return end - Math.min(...started);
 }
 
 /** "0.8s", "12s", "1m 05s". */

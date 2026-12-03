@@ -2,7 +2,18 @@ import { describe, expect, it } from "vitest";
 import type { TaskEvent, TaskResult } from "./api";
 import { apiBaseFor } from "./api";
 import { keepHtmlVisible } from "./components/MarkdownView";
-import { applyEvent, AUDIT_STEPS, formatElapsed, guessMode, newTask } from "./taskState";
+import { pageName, plainQuestion } from "./components/AuditCard";
+import {
+  applyEvent,
+  AUDIT_STEPS,
+  currentStep,
+  formatElapsed,
+  guessMode,
+  looksLikeAudit,
+  newTask,
+  totalElapsed,
+  viewKind,
+} from "./taskState";
 
 describe("apiBaseFor", () => {
   it("talks to the sidecar port only inside the Tauri window", () => {
@@ -167,5 +178,85 @@ describe("applyEvent", () => {
     ]);
     expect(view.status).toBe("error");
     expect(view.error).toEqual(error);
+  });
+});
+
+const FINDING = {
+  rule_id: "SEO-01",
+  severity: "high",
+  element: "<head>",
+  detail: "No title.",
+  title: "Missing page title",
+  why: "w",
+  fix: "f",
+};
+
+describe("findings and view kind", () => {
+  it("keeps the structured findings from run_checks on", () => {
+    const view = run([
+      { type: "node", node: "load_page", line: "" },
+      { type: "node", node: "run_checks", line: "" },
+      { type: "findings", findings: [FINDING], score: { passed: 23, total: 24 } },
+    ]);
+    expect(view.findings).toEqual([FINDING]);
+    expect(view.score).toEqual({ passed: 23, total: 24 });
+    expect(viewKind(view)).toBe("audit");
+  });
+
+  it("takes the findings from the result when the event was missed", () => {
+    const view = run([
+      {
+        type: "done",
+        result: { ...RESULT, findings: [FINDING], score: { passed: 23, total: 24 } } as TaskResult,
+      },
+    ]);
+    expect(view.findings).toEqual([FINDING]);
+    expect(view.score?.passed).toBe(23);
+  });
+
+  it("shows questions, refusals and summaries as what they are", () => {
+    const question = run([
+      { type: "node", node: "input_guard", line: "" },
+      { type: "node", node: "answer_question", line: "" },
+    ]);
+    expect(viewKind(question)).toBe("question");
+    const refused = run([
+      { type: "done", result: { ...RESULT, outcome: "refused", report: "" } as TaskResult },
+    ]);
+    expect(viewKind(refused)).toBe("question");
+    expect(viewKind(newTask("s", "summary"))).toBe("summary");
+    expect(viewKind(newTask("q", "audit", "question"))).toBe("question");
+  });
+
+  it("hints an audit only for a file or an .html path", () => {
+    expect(looksLikeAudit("", true)).toBe(true);
+    expect(looksLikeAudit("audit C:\\pages\\a.HTM", false)).toBe(true);
+    expect(looksLikeAudit("what is a canonical link?", false)).toBe(false);
+    expect(looksLikeAudit("explain htmlentities", false)).toBe(false);
+  });
+
+  it("names the current step and the total time", () => {
+    const view = run([
+      { type: "node", node: "input_guard", line: "", ts: 100 },
+      { type: "node", node: "load_page", line: "", ts: 101.5 },
+    ]);
+    expect(currentStep(view.steps)?.node).toBe("load_page");
+    expect(totalElapsed(view.steps, 110_000)).toBe(10_000);
+    expect(currentStep(newTask("x", "audit").steps)).toBeNull();
+  });
+});
+
+describe("audit card helpers", () => {
+  it("names the page from the report, the file, or the message", () => {
+    expect(pageName("# Landing Page Audit: a.html\nScore", "b.html", "")).toBe("a.html");
+    expect(pageName("", "b.html", "audit C:\\x\\c.html")).toBe("b.html");
+    expect(pageName("", "", 'audit "C:\\my pages\\c.html" focus')).toBe("c.html");
+    expect(pageName("", "", "why?")).toBe("");
+  });
+
+  it("drops the [Y/N] from the save question", () => {
+    expect(plainQuestion("Save report to C:\\a.report.md? [Y/N]")).toBe(
+      "Save report to C:\\a.report.md?",
+    );
   });
 });

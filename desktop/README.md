@@ -35,14 +35,38 @@ For UI development, run `python -m agent.api` and `npm run dev` in `desktop/ui`
 | `LP_DEBUG` | off | `1` writes tracebacks to `agent.log` |
 | `LP_EXIT_ON_STDIN_EOF` | off | `1` (set by Tauri) stops the server when its stdin closes |
 
+## The window
+
+- **Header**: app name, profile badge, session cost, and Help / Session summary / New session.
+- **Conversation**: the message box is at the bottom (Send, a paperclip to attach a file, and
+  drag-and-drop anywhere on the window). The hint under the box says *Audit* when a file or an
+  `.html` path is present, *Question* otherwise. An empty session shows three examples.
+- **A question** shows as two bubbles: what you asked, and the answer (Markdown) with its
+  `Context:` line.
+- **An audit** shows as one card: score, severity chips, issues by severity (each opens to
+  Where / Why / Fix), a Security notes box when `SEC-INJ` is found, a one-line progress with a
+  *details* toggle, and the full report. The card is built from the structured findings
+  (`findings` event, sent right after `run_checks`); the report Markdown is only rendered.
+- **Under the hood** (right edge, closed by default): steps with times, retrieved rules (RAG),
+  models per role, cost table.
+
+## Sample page
+
+`GET /api/samples` lists the bundled sample pages, and `POST /api/audit/sample {"id": "page_a11y"}`
+audits one (ids only, never a path). The file is `evals/fixtures/page_a11y.html`; the server exe
+carries a copy in `samples/` (`scripts/build_server.ps1`). It runs like a dropped file: a temp
+copy, and after Save the report is a download.
+
 ## Saving reports
 
-Save is the graph's `interrupt()`: nothing is written before the user clicks it.
+Save is the graph's `interrupt()`: nothing is written before the user clicks Save at the
+bottom of the report card.
 
 - A page given by path: `<page>.report.md` is written next to the page (as in the CLI); a
   download link is offered too.
-- A dropped page: nothing is written; the browser downloads `<page>.report.md` from
-  `GET /api/tasks/{id}/download`, which serves the approved text from memory (409 before Save).
+- A dropped page or the sample: nothing is written; the browser downloads `<page>.report.md`
+  from `GET /api/tasks/{id}/download`, which serves the approved text from memory (409 before
+  Save).
 
 ## Tests
 

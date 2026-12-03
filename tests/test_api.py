@@ -17,7 +17,7 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from agent import api
+from agent import api, api_session
 from agent.api_session import (
     ApiError,
     Backend,
@@ -787,3 +787,93 @@ def test_session_start_failure_is_clear_json(make_client) -> None:
         "code": "network",
         "message": "Cannot read the OpenRouter model list - check your network connection",
     }
+
+
+# --------------------------------------------------------------------------- UI card data
+
+
+def test_findings_event_comes_before_the_save_question(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    task_id = _start(client, message=f"audit {_page(tmp_path)}")
+    assert _wait(client, task_id)["status"] == "waiting"
+    events = _events(client, task_id, stop_on_wait=True)
+    types = [e["type"] for e in events]
+    found = events[types.index("findings")]
+    assert types.index("findings") < types.index("report") < types.index("interrupt")
+    assert found["score"] == {"passed": 18, "total": 24}
+    findings = found["findings"]
+    assert len(findings) == 6
+    first = findings[0]
+    assert first["rule_id"] == "SEO-01"
+    assert first["title"] == "Missing page title"
+    assert first["why"].startswith("The title is the main line")
+    assert first["fix"].startswith("Add a unique `<title>`")
+    assert first["element"].startswith("<head")
+    ranks = [api_session.SEVERITY_RANK[f["severity"]] for f in findings]
+    assert ranks == sorted(ranks)
+    result = client.get(f"/api/tasks/{task_id}").json()
+    assert result["findings"] == findings
+    assert result["score"] == found["score"]
+
+
+def test_question_has_no_findings_or_score(make_client) -> None:
+    client, _ = make_client(guard=lambda: ScriptedChat([QUESTION]))
+    task_id = _start(client, message="why does alt text matter?")
+    events = _events(client, task_id)
+    assert "findings" not in [e["type"] for e in events]
+    assert events[-1]["result"]["score"] is None
+
+
+def test_rule_field_reads_one_line() -> None:
+    text = "### X t\nSeverity: low\nWhy: Because.\nFix: Do it."
+    assert api_session.rule_field(text, "Why") == "Because."
+    assert api_session.rule_field(text, "Fix") == "Do it."
+    assert api_session.rule_field(text, "Detection") == ""
+
+
+def test_samples_lists_the_bundled_page(make_client) -> None:
+    client, _ = make_client()
+    body = client.get("/api/samples").json()
+    assert body["samples"] == [
+        {
+            "id": "page_a11y",
+            "name": "page_a11y.html",
+            "label": "Sample page with accessibility issues",
+        }
+    ]
+
+
+def test_samples_found_inside_the_exe_bundle(monkeypatch, tmp_path) -> None:
+    (tmp_path / "samples").mkdir()
+    (tmp_path / "samples" / "page_a11y.html").write_text("<html></html>")
+    monkeypatch.setattr(api.sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert api.sample_path("page_a11y") == tmp_path / "samples" / "page_a11y.html"
+
+
+def test_sample_audit_runs_on_a_temp_copy(make_client, tmp_path) -> None:
+    client, _ = make_client()
+    response = client.post(
+        "/api/audit/sample", json={"id": "page_a11y"}, headers=HEADERS
+    )
+    assert response.status_code == 202, response.text
+    copy = Path(response.json()["page_path"])
+    assert copy.parent.parent == tmp_path / "uploads"
+    task_id = response.json()["task_id"]
+    waiting = _wait(client, task_id)
+    assert waiting["status"] == "waiting"
+    assert waiting["source"] == "upload"
+    assert "(download)" in waiting["question"]
+    client.post(
+        f"/api/tasks/{task_id}/resume", json={"approve": False}, headers=HEADERS
+    )
+    _events(client, task_id)
+    assert not copy.parent.exists()
+    assert not (FIXTURES / "page_a11y.report.md").exists()
+
+
+@pytest.mark.parametrize("sample_id", ["nope", "../.env", "page_a11y.html", ""])
+def test_unknown_sample_is_404(make_client, sample_id: str) -> None:
+    client, _ = make_client()
+    response = client.post("/api/audit/sample", json={"id": sample_id}, headers=HEADERS)
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "sample_not_found"

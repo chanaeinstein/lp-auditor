@@ -70,6 +70,10 @@ class AuditRequest(BaseModel):
     path: str = Field(default="", max_length=1024)
 
 
+class SampleRequest(BaseModel):
+    id: str = Field(max_length=40)
+
+
 class ResumeRequest(BaseModel):
     approve: bool
 
@@ -124,6 +128,29 @@ def save_upload(filename: str, data: bytes) -> Path:
     path = folder / name
     path.write_bytes(data)
     return path
+
+
+# Sample pages bundled with the app, by id. Only these ids are accepted: the request
+# never carries a path. One source of truth: evals/fixtures in the repository, copied to
+# `samples/` inside the server exe (scripts/build_server.ps1).
+SAMPLES: dict[str, tuple[str, str]] = {
+    "page_a11y": ("page_a11y.html", "Sample page with accessibility issues"),
+}
+
+
+def sample_path(sample_id: str) -> Path | None:
+    entry = SAMPLES.get(sample_id)
+    if entry is None:
+        return None
+    name = entry[0]
+    candidates = []
+    bundle = getattr(sys, "_MEIPASS", None)  # the PyInstaller server exe
+    if bundle:
+        candidates.append(Path(bundle) / "samples" / name)
+    candidates.append(
+        Path(__file__).resolve().parent.parent / "evals" / "fixtures" / name
+    )
+    return next((c for c in candidates if c.is_file()), None)
 
 
 def audit_message(path: str, extra: str = "") -> str:
@@ -286,6 +313,29 @@ def create_app(
         data = await file.read(MAX_PAGE_BYTES + 1)
         path = save_upload(file.filename or "", data)
         task = current.start_audit(audit_message(str(path), message), path.parent)
+        return {"task_id": task.id, "status": task.status, "page_path": str(path)}
+
+    @app.get("/api/samples")
+    def samples() -> dict[str, Any]:
+        return {
+            "samples": [
+                {"id": sample_id, "name": name, "label": label}
+                for sample_id, (name, label) in SAMPLES.items()
+                if sample_path(sample_id) is not None
+            ]
+        }
+
+    @app.post("/api/audit/sample", status_code=202)
+    def audit_sample(body: SampleRequest) -> dict[str, Any]:
+        """Audit a bundled sample page. It runs like a dropped file: a copy in a temp
+        folder, and after Save the report is a download (nothing is written in the app's
+        own folders)."""
+        source = sample_path(body.id)
+        if source is None:
+            raise ApiError(404, "sample_not_found", "This sample page is not available")
+        current = session()
+        path = save_upload(source.name, source.read_bytes())
+        task = current.start_audit(audit_message(str(path)), path.parent)
         return {"task_id": task.id, "status": task.status, "page_path": str(path)}
 
     @app.get("/api/tasks/{task_id}")

@@ -67,7 +67,14 @@ from agent.models import (
     select_models,
 )
 from agent.nodes import StructuredOutputError
-from agent.tools import PageError, chunk_rule_ids, save_report, summary_path
+from agent.tools import (
+    PageError,
+    chunk_rule_ids,
+    load_rules,
+    save_report,
+    score,
+    summary_path,
+)
 
 logger = logging.getLogger("lp_auditor")
 
@@ -203,6 +210,44 @@ def split_context(reply: str) -> tuple[str, str]:
     return text, ""
 
 
+SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def rule_field(text: str, name: str) -> str:
+    """One `Name: value` line of a rules.md chunk (Why, Fix), or ""."""
+    prefix = f"{name}:"
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip()
+    return ""
+
+
+def findings_payload(findings: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The structured findings of run_checks (and content_guard), high to low severity,
+    each with its rule title, Why and Fix from rules.md. Plain Python, no model."""
+    rules = load_rules()
+    out = []
+    for finding in sorted(findings, key=lambda f: SEVERITY_RANK.get(f["severity"], 3)):
+        rule = rules.get(finding["rule_id"])
+        out.append(
+            {
+                "rule_id": finding["rule_id"],
+                "severity": finding["severity"],
+                "element": finding.get("element", ""),
+                "detail": finding.get("detail", ""),
+                "title": rule.title if rule else "",
+                "why": rule_field(rule.text, "Why") if rule else "",
+                "fix": rule_field(rule.text, "Fix") if rule else "",
+            }
+        )
+    return out
+
+
+def score_payload(findings: Sequence[dict[str, Any]]) -> dict[str, int]:
+    passed, total = score(list(findings))
+    return {"passed": passed, "total": total}
+
+
 def download_name(path: str, kind: str) -> str:
     """ASCII file name for the browser download: no folders, quotes or odd characters."""
     if kind == "summary":
@@ -315,7 +360,8 @@ class Task:
             "saved_path": state.get("saved_path", ""),
             "download_url": f"/api/tasks/{self.id}/download" if downloadable else "",
             "download_name": self.download()[0] if downloadable else "",
-            "findings": state.get("findings", []),
+            "findings": findings_payload(state.get("findings", [])),
+            "score": score_payload(state["findings"]) if "findings" in state else None,
             "retrieved_rules": chunk_rule_ids(state.get("rules", [])),
             "in_scope": state.get("in_scope"),
             "injection_in_message": bool(state.get("injection_in_message")),
@@ -502,6 +548,15 @@ class Session:
                 self._muted = False
                 task.state.update(update)
                 task.emit("node_done", node=node)
+                if node == "run_checks":
+                    # The structured findings exist from here on, before the report is
+                    # written and before the save question: the UI builds its card now.
+                    findings = update.get("findings", [])
+                    task.emit(
+                        "findings",
+                        findings=findings_payload(findings),
+                        score=score_payload(findings),
+                    )
                 if "rules" in update:
                     # The RAG step is done: the UI shows the retrieved rules now, not
                     # only when the task ends (an audit ends after the Save answer).

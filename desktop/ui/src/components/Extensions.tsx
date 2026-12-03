@@ -7,7 +7,7 @@ function SeverityTag({ severity }: { severity: string }) {
 
 export function ModelsCard({ models }: { models: Models | null }) {
   return (
-    <section className="card side-card" aria-label="Models">
+    <section className="hood-section" aria-label="Models">
       <h2>Models</h2>
       {models ? (
         <>
@@ -70,7 +70,7 @@ export function RagPanel({ retrieval }: { retrieval: Retrieval | null }) {
   const titles = new Map(info?.rules.map((r) => [r.id, r]) ?? []);
 
   return (
-    <section className="card side-card" aria-label="Extensions: RAG">
+    <section className="hood-section" aria-label="Extensions: RAG">
       <h2>
         Extensions <span className="pill">RAG</span>
       </h2>

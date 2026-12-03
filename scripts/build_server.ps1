@@ -46,6 +46,7 @@ try {
         --paths $root `
         --add-data "agent/knowledge/rules.md;agent/knowledge" `
         --add-data "agent/models.yaml;agent" `
+        --add-data "evals/fixtures/page_a11y.html;samples" `
         @uiArgs `
         --collect-submodules langgraph `
         --collect-submodules langchain_openai `
