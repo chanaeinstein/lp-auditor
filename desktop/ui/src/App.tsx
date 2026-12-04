@@ -175,6 +175,9 @@ export default function App() {
           setTurnTask(key, (view) => applyEvent(view, event));
           const said = announcement(kind, event);
           if (said) setAnnounce(said);
+          // An audit's model calls are over when it asks Save / Don't save: show their
+          // cost in the header now, not only after the answer.
+          if (event.type === "interrupt") refreshCost();
           if (event.type === "done") onDone(event.result);
         },
         () =>
@@ -185,7 +188,7 @@ export default function App() {
           }),
       );
     },
-    [onDone, setTurnTask, showError],
+    [onDone, refreshCost, setTurnTask, showError],
   );
 
   async function start(

@@ -42,6 +42,21 @@ export function errorTitle(code: string): string {
   return TITLES[code] ?? "Something went wrong";
 }
 
+/** Server and app messages end with their advice after " - " ("File not found: x.html -
+ * check the path and try again"). Split it off, so every card shows the problem and a
+ * separate "What to do" line. */
+export function splitAdvice(message: string): { problem: string; advice: string } {
+  const at = message.lastIndexOf(" - ");
+  if (at <= 0) return { problem: message, advice: "" };
+  const advice = message.slice(at + 3).trim();
+  return {
+    problem: message.slice(0, at).trim(),
+    advice: advice ? advice[0].toUpperCase() + advice.slice(1).replace(/\.?$/, ".") : "",
+  };
+}
+
+const DEFAULT_HINT = "Try again. If it keeps happening, start a new session.";
+
 export function ErrorCard({
   error,
   onDismiss,
@@ -51,7 +66,8 @@ export function ErrorCard({
   onDismiss?: () => void;
   action?: ReactNode;
 }) {
-  const hint = HINTS[error.code];
+  const { problem, advice } = splitAdvice(error.message);
+  const hint = HINTS[error.code] ?? (advice || DEFAULT_HINT);
   return (
     <div className="error-card" role="alert">
       <div className="error-text">
@@ -59,8 +75,8 @@ export function ErrorCard({
           {errorTitle(error.code)}
           {error.status > 0 && <span className="error-code">HTTP {error.status}</span>}
         </p>
-        <p>{error.message}</p>
-        {hint && <p className="error-hint">What to do: {hint}</p>}
+        <p dir="auto">{HINTS[error.code] ? error.message : problem}</p>
+        <p className="error-hint">What to do: {hint}</p>
         {action}
       </div>
       {onDismiss && (

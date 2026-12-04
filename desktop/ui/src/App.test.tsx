@@ -446,7 +446,8 @@ describe("App", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveClass("error-card");
     expect(alert).toHaveTextContent("File not found");
-    expect(alert).toHaveTextContent("check the path and try again");
+    expect(alert).toHaveTextContent("File not found: C:\\x.html");
+    expect(alert).toHaveTextContent("What to do: Check the path and try again.");
     expect(alert).toHaveTextContent("HTTP 404");
     // The box is free again for the next try.
     expect(screen.getByLabelText("Message")).not.toBeDisabled();

@@ -267,8 +267,8 @@ export function AuditCard({
       <Outcome task={task} />
       {task.result?.cost && (
         <p className="card-foot">
-          This audit: ${task.result.cost.total.cost_usd.toFixed(4)} · {task.result.cost.total.calls}{" "}
-          model calls
+          This audit: ${task.result.cost.total.cost_usd.toFixed(4)} · {task.result.cost.total.calls} model{" "}
+          {task.result.cost.total.calls === 1 ? "call" : "calls"}
         </p>
       )}
     </article>

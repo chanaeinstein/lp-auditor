@@ -3,6 +3,7 @@ import type { TaskEvent, TaskResult } from "./api";
 import { apiBaseFor } from "./api";
 import { keepHtmlVisible } from "./components/MarkdownView";
 import { pageName, plainQuestion } from "./components/AuditCard";
+import { splitAdvice } from "./components/ErrorCard";
 import {
   applyEvent,
   AUDIT_STEPS,
@@ -258,5 +259,18 @@ describe("audit card helpers", () => {
     expect(plainQuestion("Save report to C:\\a.report.md? [Y/N]")).toBe(
       "Save report to C:\\a.report.md?",
     );
+  });
+});
+
+describe("splitAdvice", () => {
+  it("splits the advice after the last ' - ' into its own sentence", () => {
+    expect(splitAdvice("File not found: C:\\a - b\\x.html - check the path and try again")).toEqual({
+      problem: "File not found: C:\\a - b\\x.html",
+      advice: "Check the path and try again.",
+    });
+  });
+
+  it("keeps a message without advice whole", () => {
+    expect(splitAdvice("Unexpected error")).toEqual({ problem: "Unexpected error", advice: "" });
   });
 });

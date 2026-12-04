@@ -1309,7 +1309,15 @@ input[type="password"] {
   white-space: nowrap;
 }
 
+.cost-table .node,
 .cost-table .model {
+  display: block;
+}
+
+/* The model id goes under its node, so the table fits the narrow panel. */
+.cost-table .model {
+  color: var(--muted);
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
 

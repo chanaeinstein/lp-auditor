@@ -75,6 +75,24 @@ bottom of the report card.
 cd desktop\ui; npm test                               # UI, fake server
 ```
 
+### End-to-end (browser)
+
+`tests/e2e/` drives the built UI in headless Chromium (Playwright) against the real FastAPI
+server on 127.0.0.1. Models are faked (`tests/e2e/fake_llm.py`), so the run is fast and
+free. Extra test pages (`notes.txt`, `empty.html`, a 2 MB+ `big.html`, `xss.html`) are made
+in a temp folder; screenshots of key states go to `%TEMP%\lp-auditor-e2e\screenshots`.
+
+```powershell
+.venv\Scripts\python -m playwright install chromium   # once
+cd desktop\ui; npm run build; cd ..\..                # the tests use desktop/ui/dist
+.venv\Scripts\python -m pytest tests/e2e -q           # fake models
+.venv\Scripts\python -m pytest tests/e2e -m live -q   # real free models, 3 audits, on demand
+```
+
+Without Playwright, Chromium or a built UI the e2e tests are skipped, so `pytest` and CI
+run as before. The live group needs `OPENROUTER_API_KEY` and uses `PROFILE=free`; a 429
+from a free model is reported as xfail (the UI shows it as a red card).
+
 ## Tauri (desktop/tauri)
 
 - `src-tauri/` - Tauri v2 app: `tauri.conf.json`, `src/main.rs` (starts the server sidecar

@@ -20,3 +20,4 @@ python-multipart==0.0.20
 pytest==9.2.0
 ruff==0.17.6
 pyinstaller==6.22.3
+pytest-playwright==0.10.0  # tests/e2e only; then: python -m playwright install chromium

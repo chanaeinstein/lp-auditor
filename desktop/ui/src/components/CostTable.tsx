@@ -13,8 +13,7 @@ export function CostTable({ cost }: { cost: Cost }) {
       <table className="cost-table">
         <thead>
           <tr>
-            <th scope="col">Node</th>
-            <th scope="col">Model</th>
+            <th scope="col">Node / model</th>
             <th scope="col" className="num">Calls</th>
             <th scope="col" className="num">Tokens in / out</th>
             <th scope="col" className="num">Cost</th>
@@ -23,8 +22,10 @@ export function CostTable({ cost }: { cost: Cost }) {
         <tbody>
           {cost.rows.map((row) => (
             <tr key={`${row.node}|${row.model}`}>
-              <td>{row.node}</td>
-              <td className="model">{row.model}</td>
+              <td>
+                <span className="node">{row.node}</span>
+                <span className="model">{row.model}</span>
+              </td>
               <td className="num">{row.calls}</td>
               <td className="num">
                 {row.tokens_in} / {row.tokens_out}
@@ -37,7 +38,7 @@ export function CostTable({ cost }: { cost: Cost }) {
         </tbody>
         <tfoot>
           <tr>
-            <th scope="row" colSpan={2}>
+            <th scope="row">
               Total
             </th>
             <td className="num">{cost.total.calls}</td>
