@@ -39,7 +39,7 @@ from agent.tools import HTML_SUFFIXES, MAX_PAGE_BYTES, load_page, load_rules, ru
 
 logger = logging.getLogger("lp_auditor")
 
-VERSION = "1.1.0-desktop"
+VERSION = "1.2.0"
 DEFAULT_PORT = 8765
 HOST = "127.0.0.1"
 MESSAGE_MAX = 4000

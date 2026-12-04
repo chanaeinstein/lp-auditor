@@ -42,6 +42,7 @@ lp-auditor/
 ├── tests/
 ├── scripts/build.ps1
 ├── docs/SPEC.md, docs/PROMPTS.md
+├── desktop/              # bonus: desktop app (React UI + Tauri shell) over agent/api.py
 ├── manifest.json
 ├── requirements.txt
 ├── README.md
@@ -168,7 +169,7 @@ All results are CSV files in `evals/results/`. Every eval takes `--profile free|
 ## 9. Delivery
 
 - `scripts/build.ps1`: PyInstaller one-file console build, includes `agent/knowledge/rules.md` and `agent/models.yaml` as data files.
-- GitHub Release `v1.0.0` with `agent.exe`, then `v1.1.0` (ask mode). `manifest.json` `download_url` points to the latest one.
+- GitHub Release `v1.0.0` with `agent.exe`, then `v1.1.0` (ask mode), then `v1.2.0` (desktop app installer as a bonus). `manifest.json` `download_url` points to the latest one.
 - README: what the agent does, graph diagram (Mermaid), extensions (RAG), install and run (source and exe), CLI commands, evals with latest results table, required keys, sample report.
 - `.env.example`: `OPENROUTER_API_KEY`, `LANGSMITH_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_PROJECT`, `MAX_COST_USD`, `PROFILE` - names only.
 

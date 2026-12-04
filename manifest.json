@@ -1,12 +1,12 @@
 {
   "name": "LP Auditor Agent",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A CLI agent that audits landing-page HTML files for SEO, accessibility, performance, i18n and link-safety issues, explains each issue and writes a fix report after user approval.",
   "creator_name": "Chana Einstein",
   "contact_information": "chana821@gmail.com",
-  "release_date": "2026-12-02",
+  "release_date": "2026-12-04",
   "repository_url": "https://github.com/chanaeinstein/lp-auditor",
-  "download_url": "https://github.com/chanaeinstein/lp-auditor/releases/download/v1.1.0/agent.exe",
+  "download_url": "https://github.com/chanaeinstein/lp-auditor/releases/download/v1.2.0/agent.exe",
   "target_audience": "Frontend developers, marketing web teams, landing-page owners",
   "professional_fields": [
     "Web Development",
@@ -34,11 +34,9 @@
     "framework": "LangGraph",
     "llm_provider": "OpenRouter",
     "supported_models": [
-      "particle-ai/particle-1:free",
       "nvidia/nemotron-3.5-lightning:free",
       "google/gemma-4-31b-it:free",
       "baidu/ernie-5.5-flash-preview:free",
-      "recursive/flint-v1.0:free",
       "nvidia/nemotron-3-ultra-550b-a55b:free",
       "nvidia/nemotron-3.5-super-vl:free",
       "google/gemini-3.1-flash-lite",

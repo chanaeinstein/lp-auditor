@@ -6,7 +6,7 @@ name: desktop-build
 
 on:
   push:
-    branches: [feature/desktop]
+    branches: [main, feature/desktop]
   workflow_dispatch:
 
 permissions:

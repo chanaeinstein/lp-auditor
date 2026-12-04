@@ -1,6 +1,6 @@
 [package]
 name = "lp-auditor-desktop"
-version = "1.1.0"
+version = "1.2.0"
 description = "LP Auditor desktop app: React UI in a Tauri window, FastAPI server as a sidecar"
 edition = "2021"
 rust-version = "1.77.2"

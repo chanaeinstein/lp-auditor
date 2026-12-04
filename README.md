@@ -2,6 +2,12 @@
 
 A focused CLI agent that audits a local landing-page HTML file for **SEO, accessibility, basic performance, i18n and link-safety** issues. It explains every issue and suggests a concrete fix, then saves a Markdown report next to the page after you approve.
 
+## Why I built this
+
+I build landing pages as a frontend developer. Before a page goes live, small mistakes are easy to miss: a missing meta description, an icon button without a name, a Hebrew page without `dir="rtl"`, a hero image that loads lazily. Catching them by hand takes time and depends on remembering every rule.
+
+LP Auditor is the tool I wanted for my own workflow: point it at a page, get a clear list of issues, each with the exact element, why it matters and how to fix it. The checks themselves are plain code, so they are exact; the language model only explains and answers questions, and a second model checks that it did not invent anything.
+
 You can also **ask it questions** about landing-page SEO, accessibility, performance, i18n and link safety ("why does alt text matter?"), or about the last report of the session ("how do I fix the first issue in the report?"). Answers come only from the rule base and the last report; when they do not cover a question, the agent says so instead of guessing.
 
 It is not a general chat: anything else gets a fixed, polite refusal that says what the agent does.
@@ -11,6 +17,11 @@ It is not a general chat: anything else gets a fixed, polite refusal that says w
 - Delivery: a single `agent.exe` (PyInstaller one-file console build)
 
 Target audience: frontend developers, marketing web teams, landing-page owners.
+
+## What's new in 1.2.0
+
+- **Desktop app (bonus)**: a Windows app on top of the same graph, with an installer built by GitHub Actions. See [Desktop app (bonus)](#desktop-app-bonus). The CLI and `agent.exe` work exactly as before.
+- **Fresh eval results** with the current models (see [Evals](#evals)).
 
 ## What's new in 1.1.0
 
@@ -69,26 +80,42 @@ Every node prints `[INFO] Entering Node: <name>` as it starts (streamed with `st
 - **RAG**: enabled. The rule base `agent/knowledge/rules.md` is split by `### ` headings and indexed with BM25. Each finding's rule chunk is fetched by id, and the top 3 BM25 chunks for the user's free text are added. For a question, rule ids named in it are fetched by id and the top 3 BM25 chunks for the question text are added. The writer may only use these chunks (and, for a question, the last report), which keeps reports and answers grounded in the rules.
 - **MCP is not used** in this project (`mcp_support: false` in `manifest.json`). Web search and code execution are also off.
 
-## Desktop app (branch `feature/desktop`)
+## Desktop app (bonus)
 
-A Windows desktop app on top of the same graph; the CLI and `agent.exe` are unchanged.
+A Windows desktop app on top of the same graph, for people who prefer a window to a terminal. It is an extra: the CLI and `agent.exe` are unchanged and remain the graded delivery.
 
 ```
 React UI (desktop/ui)  --HTTP/SSE-->  FastAPI sidecar (agent/api.py)  -->  agent/graph.py
           \___________ Tauri window (desktop/tauri) starts and stops the sidecar ___________/
 ```
 
-- **Audit or question** in one box: type `audit <path>`, drop an `.html` file, or ask a question. Answers are rendered as Markdown with their `Context:` line; the steps light up live with the time spent in each one; the RAG panel shows the rules retrieved for the last audit or question.
-- **Save** (the graph's `interrupt()`): a typed path gets `<page>.report.md` next to the page; a dropped file gets a browser download. Dropped files are copied to `%TEMP%\lp-auditor\uploads\<random>` and deleted when the task ends - nothing is stored in the repository.
-- **Installer from CI**: the workflow [desktop-build](.github/workflows/desktop-build.yml) runs on every push to `feature/desktop` (or by hand from the Actions tab). It tests, builds the UI, the PyInstaller sidecar (`scripts/build_server.ps1`) and the Tauri app, and uploads the NSIS installer as the artifact `lp-auditor-desktop-windows`: open the run in **Actions -> desktop-build**, then download it under **Artifacts**. The workflow uses no secrets.
-- **API key**: put `OPENROUTER_API_KEY` (and `PROFILE`, `MAX_COST_USD`) in a `.env` next to `lp-auditor-server.exe` in the install folder, or paste the key in the app (kept in memory only).
-- Run without Tauri: `python -m agent.api`, then open http://127.0.0.1:8765. Details: [desktop/README.md](desktop/README.md), progress log (Hebrew): [docs/DESKTOP_PROGRESS.md](docs/DESKTOP_PROGRESS.md).
+**Install and run**
+
+1. Download `LP-Auditor_1.2.0_x64-setup.exe` from the [v1.2.0 release](https://github.com/chanaeinstein/lp-auditor/releases/tag/v1.2.0) and run it (per-user install, no admin rights). The installer is unsigned, so Windows SmartScreen may warn: "More info" -> "Run anyway".
+2. Start **LP Auditor** from the Start menu. Paste your OpenRouter key when the app asks (kept in memory only), or put a `.env` with `OPENROUTER_API_KEY` (and optionally `PROFILE`, `MAX_COST_USD`) next to `lp-auditor-server.exe` in the install folder.
+3. Drop an `.html` file on the window (or click the paperclip), or type a question, and press Send. Try **Audit a sample page** first: it audits a bundled page with accessibility issues.
+
+Without the installer: `python -m agent.api` (after `npm run build` in `desktop/ui`), then open http://127.0.0.1:8765.
+
+**What it shows**
+
+- **An audit** as one card: the score, issues grouped by severity (each opens to Where / Why / Fix), a Security notes box when the page hides instructions for AI tools, and the full report. The card is built from the structured findings of `run_checks`, not parsed from text.
+- **A question** as a chat answer with its `Context:` line.
+- **Save** is the graph's `interrupt()`: nothing is written until you click Save. A typed path gets `<page>.report.md` next to the page; a dropped file gets a browser download.
+- **Under the hood** (closed by default): the steps with their times, the rules retrieved by RAG, the models per role and the cost table.
+
+**How it was tested and built**
+
+- **Automated UI tests**: [tests/e2e/](tests/e2e/) drives the real UI in headless Chromium (Playwright) against the real API server, with mocked models: audits and scores, Save / Don't save, questions, refusals and injection (the key never reaches the page), an XSS page, bad files, the Under the hood panel, the session summary and keyboard navigation. Plus [tests/test_api.py](tests/test_api.py) for the API and vitest for the UI components.
+- **Installer built by GitHub Actions**: the workflow [desktop-build](.github/workflows/desktop-build.yml) runs the tests, builds the UI, the PyInstaller sidecar ([scripts/build_server.ps1](scripts/build_server.ps1)) and the Tauri app on `windows-latest`, and uploads the NSIS installer. It uses no secrets.
+
+Details: [desktop/README.md](desktop/README.md), progress log (Hebrew): [docs/DESKTOP_PROGRESS.md](docs/DESKTOP_PROGRESS.md).
 
 ## Install and run
 
 ### From the exe (Windows, no Python needed)
 
-1. Download `agent.exe` from the [v1.1.0 release](https://github.com/chanaeinstein/lp-auditor/releases/tag/v1.1.0) (or the [latest release](https://github.com/chanaeinstein/lp-auditor/releases/latest)).
+1. Download `agent.exe` from the [v1.2.0 release](https://github.com/chanaeinstein/lp-auditor/releases/tag/v1.2.0) (or the [latest release](https://github.com/chanaeinstein/lp-auditor/releases/latest)).
 2. Optional: put a `.env` file next to `agent.exe` (see [Required keys](#required-keys)). Without it, the agent asks for the OpenRouter key with a hidden prompt.
 3. Run it from a terminal:
 
@@ -180,21 +207,23 @@ The three evals write CSV files to `evals/results/`. The judge (`anthropic/claud
 
 ### 1. Model comparison: [compare_models.csv](evals/results/compare_models.csv)
 
-These results are from the v1.0.0 run. `particle-ai/particle-1:free` is no longer listed on OpenRouter, so the next run of `compare_models.py` uses `baidu/ernie-5.5-flash-preview:free` and `google/gemma-4-31b-it:free` as the two free writers.
+Run of 4 December 2026 with the current models: two free writers and one paid writer. Guard and evaluator are the free-profile models for every row; the judge is `anthropic/claude-haiku-5.5`.
 
 | Writer model | Page | Seconds | Cost $ | Theoretical $ | Recall | Precision | Relevance | Accuracy | Completeness | Format | Judge avg |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| particle-ai/particle-1:free | page_clean | 3.68 | 0.000000 | 0.000589 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
-| particle-ai/particle-1:free | page_seo | 8.35 | 0.000000 | 0.002333 | 1.0 | 1.0 | 5 | 5 | 5 | 5 | 5.00 |
-| particle-ai/particle-1:free | page_a11y | 33.32 | 0.000000 | 0.007607 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
-| baidu/ernie-5.5-flash-preview:free | page_clean | 8.29 | 0.000000 | 0.001245 | 1.0 | 1.0 | 4 | 4 | 5 | 5 | 4.50 |
-| baidu/ernie-5.5-flash-preview:free | page_seo | 13.24 | 0.000000 | 0.001875 | 1.0 | 1.0 | 5 | 5 | 5 | 5 | 5.00 |
-| baidu/ernie-5.5-flash-preview:free | page_a11y | 25.77 | 0.000000 | 0.005823 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
-| google/gemini-3.1-flash-lite (paid) | page_clean | 8.98 | 0.000156 | 0.001514 | 1.0 | 1.0 | 4 | 4 | 5 | 5 | 4.50 |
-| google/gemini-3.1-flash-lite (paid) | page_seo | 17.51 | 0.001173 | 0.004207 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
-| google/gemini-3.1-flash-lite (paid) | page_a11y | 21.59 | 0.002841 | 0.007855 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
+| baidu/ernie-5.5-flash-preview:free | page_clean | 37.60 | 0.000000 | 0.000557 | 1.0 | 1.0 | 5 | 5 | 5 | 5 | 5.00 |
+| baidu/ernie-5.5-flash-preview:free | page_seo | 60.13 | 0.000000 | 0.001995 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
+| baidu/ernie-5.5-flash-preview:free | page_a11y | 62.68 | 0.000000 | 0.003945 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
+| google/gemma-4-31b-it:free | page_clean | - | - | - | - | - | - | - | - | - | failed: rate limit (429) |
+| google/gemma-4-31b-it:free | page_seo | - | - | - | - | - | - | - | - | - | failed: rate limit (429) |
+| google/gemma-4-31b-it:free | page_a11y | - | - | - | - | - | - | - | - | - | failed: no answer within 60 s |
+| google/gemini-3.1-flash-lite (paid) | page_clean | 39.69 | 0.000148 | 0.000858 | 1.0 | 1.0 | 4 | 5 | 5 | 5 | 4.75 |
+| google/gemini-3.1-flash-lite (paid) | page_seo | 22.20 | 0.001182 | 0.003092 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
+| google/gemini-3.1-flash-lite (paid) | page_a11y | 45.02 | 0.003015 | 0.007924 | 1.0 | 1.0 | 5 | 4 | 5 | 5 | 4.75 |
 
-All three writers found every expected rule id with no extra ones (recall and precision 1.0), because the issues come from deterministic checks and the evaluator rejects any mismatch. The judge took points off mostly for small wording slips in the summary, such as a wrong count of high-severity issues.
+`google/gemma-4-31b-it:free` was rate limited by OpenRouter on that day (three attempts over about an hour), so it has no scores; the rows stay in the CSV with their error. The free guard and evaluator were also throttled often, which is why the free rows took 40-60 s instead of the usual 10-30 s.
+
+Both writers that ran found every expected rule id with no extra ones (recall and precision 1.0), because the issues come from deterministic checks and the evaluator rejects any mismatch. The judge took points off for small slips: a score it could not verify from the findings, a summary that overstated the impact, or stray backslashes in copied snippets.
 
 ### 2. Cost per task: [cost_eval.csv](evals/results/cost_eval.csv)
 
@@ -202,14 +231,14 @@ Task totals; the CSV also has one row per node and model.
 
 | Profile | Page | Calls | Tokens in | Tokens out | Cost $ | Theoretical $ |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| free | page_clean | 4 | 1458 | 253 | 0.000000 | 0.000604 |
-| free | page_seo | 4 | 3420 | 1747 | 0.000000 | 0.003238 |
-| free | page_a11y | 4 | 6825 | 3529 | 0.000000 | 0.006109 |
-| paid | page_clean | 4 | 1249 | 319 | 0.000913 | 0.000913 |
-| paid | page_seo | 4 | 3071 | 1220 | 0.002903 | 0.002903 |
-| paid | page_a11y | 6 | 13377 | 6572 | 0.015063 | 0.015063 |
+| free | page_clean | 4 | 1554 | 567 | 0.000000 | 0.000962 |
+| free | page_seo | 4 | 3425 | 1927 | 0.000000 | 0.002243 |
+| free | page_a11y | 4 | 6730 | 3577 | 0.000000 | 0.003466 |
+| paid | page_clean | 4 | 1395 | 291 | 0.000893 | 0.000893 |
+| paid | page_seo | 4 | 3180 | 1344 | 0.003195 | 0.003195 |
+| paid | page_a11y | 6 | 13604 | 5862 | 0.013673 | 0.013673 |
 
-The paid `page_a11y` run used 6 calls because the evaluator sent the report back for one revision. The most expensive task cost about $0.015, well under the `MAX_COST_USD` default of $0.50.
+Free-profile models in this run: guard `particle-ai/particle-1:free`, with a fallback to `nvidia/nemotron-3.5-lightning:free` when it timed out; writer `baidu/ernie-5.5-flash-preview:free`; evaluator `nvidia/nemotron-3-ultra-550b-a55b:free`. The paid `page_a11y` run used 6 calls because the evaluator sent the report back for one revision. The most expensive task cost about $0.014, well under the `MAX_COST_USD` default of $0.50.
 
 ### 3. Scope: [scope_eval.csv](evals/results/scope_eval.csv)
 
@@ -226,10 +255,11 @@ Questions come from the given [scope_questions.json](evals/fixtures/scope_questi
 
 ## Sample report
 
-Output of `audit evals/fixtures/page_seo.html` on the free profile (writer `particle-ai/particle-1:free`, evaluator `nvidia/nemotron-3-ultra-550b-a55b:free`):
+Output of `audit evals/fixtures/page_seo.html` on the free profile (4 December 2026: guard `nvidia/nemotron-3.5-lightning:free` after a fallback from `particle-ai/particle-1:free`, writer `baidu/ernie-5.5-flash-preview:free`, evaluator `nvidia/nemotron-3-ultra-550b-a55b:free`). The terminal shows the report rendered as Markdown; this is the saved file.
 
 ```text
 [INFO] Entering Node: input_guard
+[WARN] Switching model: particle-ai/particle-1:free -> nvidia/nemotron-3.5-lightning:free
 [INFO] Entering Node: load_page
 [INFO] Entering Node: content_guard
 [INFO] Entering Node: run_checks
@@ -244,45 +274,46 @@ Output of `audit evals/fixtures/page_seo.html` on the free profile (writer `part
 Score: 18/24 | Issues: 6 (high 1, medium 3, low 2)
 
 ## Summary
-The page is missing the three head elements that search engines and social apps rely on: a title, a meta description and a canonical link, so results snippets and duplicate indexing are left to chance. It also carries two H1s and a heading level jump, which blurs the page's main topic for search engines and screen-reader users.
+The page has no `<title>`, meta description, canonical link, or Open Graph tags, so search engines must invent its title and snippet and may index duplicate tracking URLs as separate pages. It also has two H1s and an H4 that skips level 3, which blurs the main topic and breaks the heading outline for screen-reader users.
 
 ## Issues
 
 ### [high] SEO-01 - Missing page title
 - Where: `<head>`
 - Why it matters: The title is the main line shown in search results and browser tabs. Without it search engines invent one and click-through drops.
-- Fix: Add a unique `<title>` inside `<head>` stating the offer, 30-60 characters, e.g. `<title>Start Copying Today - Simple, Fast, Reliable</title>`.
+- Fix: Add a unique `<title>` inside `<head>` that states the offer, 30-60 characters, for example `<title>Copy Any Landing Page in One Click</title>`.
 
 ### [medium] SEO-03 - Missing meta description
 - Where: `<head>`
 - Why it matters: Search engines use it as the snippet under the title. Without it they take random page text.
-- Fix: Add `<meta name="description" content="...">` inside `<head>` with 70-160 characters summarizing the offer and the call to action, e.g. `<meta name="description" content="Start copying today with a simple setup and clear fees. Get started in minutes and see results from day one.">`.
+- Fix: Add `<meta name="description" content="…">` to `<head>` with 70-160 characters summarizing the offer and the call to action.
 
 ### [medium] SEO-05 - Not exactly one H1
 - Where: `<h1>Start copying today</h1>`
 - Why it matters: One H1 tells search engines and screen-reader users what the page is about. Zero or several H1s blur the main topic.
-- Fix: Keep a single H1 with the main message and change the other H1 into an H2, e.g. `<h2>Start copying today</h2>` (the page currently has 2 H1 elements).
+- Fix: Keep a single H1 with the main message and turn the others into H2, e.g. change `<h1>Start copying today</h1>` to `<h2>Start copying today</h2>`.
 
 ### [medium] SEO-07 - Missing canonical link
 - Where: `<head>`
 - Why it matters: Landing pages are often reached through many tracking URLs. Without a canonical, search engines may index duplicates and split ranking signals.
-- Fix: Add `<link rel="canonical" href="https://example.com/page_seo.html">` inside `<head>`, using the clean page URL without tracking parameters.
+- Fix: Add `<link rel="canonical" href="<clean page URL>">` to `<head>`, using this page's URL without campaign parameters.
 
 ### [low] SEO-06 - Skipped heading level
 - Where: `<h4>Fees</h4>`
 - Why it matters: Screen-reader users navigate by headings; a skipped level suggests missing content and breaks the outline.
-- Fix: The `<h4>` follows an `<h2>`, so use the next level: `<h3>Fees</h3>`, and style it with CSS to keep the intended size.
+- Fix: Use consecutive levels: change `<h4>Fees</h4>` to `<h3>Fees</h3>` (since it follows an `<h2>`), and style headings with CSS instead of choosing levels by size.
 
 ### [low] SEO-09 - Missing Open Graph tags
 - Where: `<head>`
 - Why it matters: Landing pages are shared in social apps and messengers. Without Open Graph the preview has no image and a random title.
-- Fix: Add the missing `og:title` and `og:image` tags inside `<head>`, e.g. `<meta property="og:title" content="Start copying today">` and `<meta property="og:image" content="https://example.com/og-image-1200x630.png">` at 1200x630.
+- Fix: Add `<meta property="og:title" content="…">` with the offer and `<meta property="og:image" content="…">` pointing to a 1200x630 image in `<head>`.
 ```
 
 ```text
-Save report to ...\evals\fixtures\page_seo.report.md? [Y/N] N
-Report not saved.
-[COST] total $0.000000 (theoretical $0.003735) | tokens in 3373 / out 1998 | calls 4
+Save report to ...\evals\fixtures\page_seo.report.md? [Y/N] Y
+[INFO] Entering Node: save_report
+Report saved to ...\evals\fixtures\page_seo.report.md
+[COST] total $0.000000 (theoretical $0.001890) | tokens in 3273 / out 1549 | calls 4
 ```
 
 ## Course checklist
@@ -304,7 +335,8 @@ Report not saved.
 | **File path input** | `extract_path` and `load_page` in [agent/tools.py](agent/tools.py) accept `audit <path>` or any message with a path, and check existence, extension, 2 MB size and encoding |
 | **Model config** | Model ids only in [agent/models.yaml](agent/models.yaml). An availability check at startup picks the first available id (`select_models` in [agent/models.py](agent/models.py)) |
 | **Evals** | [evals/compare_models.py](evals/compare_models.py), [evals/cost_eval.py](evals/cost_eval.py), [evals/scope_eval.py](evals/scope_eval.py), [evals/rubric.md](evals/rubric.md), results in [evals/results/](evals/results/) |
-| **Delivery** | [scripts/build.ps1](scripts/build.ps1) -> `agent.exe`, GitHub Releases `v1.0.0` and `v1.1.0`, [manifest.json](manifest.json) |
+| **Delivery** | [scripts/build.ps1](scripts/build.ps1) -> `agent.exe`, GitHub Releases `v1.0.0`, `v1.1.0` and `v1.2.0`, [manifest.json](manifest.json) |
+| **Bonus: desktop app** | [agent/api.py](agent/api.py), [agent/api_session.py](agent/api_session.py), [desktop/](desktop/), installer from [.github/workflows/desktop-build.yml](.github/workflows/desktop-build.yml), UI tests in [tests/e2e/](tests/e2e/) |
 | **MCP** | Not used |
 
 ## Project layout
@@ -312,9 +344,10 @@ Report not saved.
 ```
 agent/      graph.py, nodes.py, tools.py, cli.py, llm.py, models.py, models.yaml, knowledge/rules.md
 evals/      compare_models.py, cost_eval.py, scope_eval.py, rubric.md, fixtures/, results/
-tests/      pytest suite (the LLM is always mocked)
-scripts/    build.ps1
-docs/       SPEC.md, PROMPTS.md
+tests/      pytest suite (the LLM is always mocked), e2e/ browser tests of the desktop UI
+scripts/    build.ps1, build_server.ps1 (desktop sidecar)
+docs/       SPEC.md, PROMPTS.md, DESKTOP_PROGRESS.md
+desktop/    bonus desktop app: ui/ (React) and tauri/ (Windows shell)
 ```
 
 Run the checks: `.\.venv\Scripts\ruff check .` and `.\.venv\Scripts\pytest`.

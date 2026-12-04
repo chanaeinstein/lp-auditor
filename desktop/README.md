@@ -108,5 +108,5 @@ Local build (needs Rust + Visual Studio Build Tools with "Desktop development wi
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build_server.ps1
 cd desktop\tauri; npm ci; npx tauri build
-# installer: desktop\tauri\src-tauri\target\release\bundle\nsis\LP Auditor_1.1.0_x64-setup.exe
+# installer: desktop\tauri\src-tauri\target\release\bundle\nsis\LP Auditor_1.2.0_x64-setup.exe
 ```
