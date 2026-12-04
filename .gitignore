@@ -12,3 +12,8 @@ session-summary-*.txt
 .pytest_cache/
 .ruff_cache/
 uploads/
+node_modules/
+desktop/ui/dist/
+desktop/tauri/src-tauri/target/
+desktop/tauri/src-tauri/binaries/
+desktop/tauri/src-tauri/gen/

@@ -23,6 +23,7 @@ from agent.nodes import (
     AuditState,
     ChatLLM,
     Printer,
+    ReportSaver,
     SummaryState,
     make_answer_question,
     make_confirm_save,
@@ -58,10 +59,12 @@ def build_graph(
     writer_llm: ChatLLM | None = None,
     evaluator_llm: ChatLLM | None = None,
     md_printer: Printer | None = None,
+    report_saver: ReportSaver | None = None,
 ) -> Any:
     """Compile the graph. Writer and evaluator default to the guard model (handy in tests).
 
     `md_printer` shows the report; the CLI passes one that renders Markdown.
+    `report_saver` replaces the default `<page>.report.md` writer (desktop API uploads).
     """
     writer_llm = writer_llm or guard_llm
     evaluator_llm = evaluator_llm or guard_llm
@@ -77,7 +80,7 @@ def build_graph(
     graph.add_node("evaluator", make_evaluator(evaluator_llm, printer))
     graph.add_node("answer_question", make_answer_question(writer_llm, printer))
     graph.add_node("confirm_save", make_confirm_save(printer, md_printer))
-    graph.add_node("save_report", make_save_report(printer))
+    graph.add_node("save_report", make_save_report(printer, report_saver))
 
     graph.add_edge(START, "input_guard")
     graph.add_conditional_edges(

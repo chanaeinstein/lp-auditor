@@ -69,6 +69,21 @@ Every node prints `[INFO] Entering Node: <name>` as it starts (streamed with `st
 - **RAG**: enabled. The rule base `agent/knowledge/rules.md` is split by `### ` headings and indexed with BM25. Each finding's rule chunk is fetched by id, and the top 3 BM25 chunks for the user's free text are added. For a question, rule ids named in it are fetched by id and the top 3 BM25 chunks for the question text are added. The writer may only use these chunks (and, for a question, the last report), which keeps reports and answers grounded in the rules.
 - **MCP is not used** in this project (`mcp_support: false` in `manifest.json`). Web search and code execution are also off.
 
+## Desktop app (branch `feature/desktop`)
+
+A Windows desktop app on top of the same graph; the CLI and `agent.exe` are unchanged.
+
+```
+React UI (desktop/ui)  --HTTP/SSE-->  FastAPI sidecar (agent/api.py)  -->  agent/graph.py
+          \___________ Tauri window (desktop/tauri) starts and stops the sidecar ___________/
+```
+
+- **Audit or question** in one box: type `audit <path>`, drop an `.html` file, or ask a question. Answers are rendered as Markdown with their `Context:` line; the steps light up live with the time spent in each one; the RAG panel shows the rules retrieved for the last audit or question.
+- **Save** (the graph's `interrupt()`): a typed path gets `<page>.report.md` next to the page; a dropped file gets a browser download. Dropped files are copied to `%TEMP%\lp-auditor\uploads\<random>` and deleted when the task ends - nothing is stored in the repository.
+- **Installer from CI**: the workflow [desktop-build](.github/workflows/desktop-build.yml) runs on every push to `feature/desktop` (or by hand from the Actions tab). It tests, builds the UI, the PyInstaller sidecar (`scripts/build_server.ps1`) and the Tauri app, and uploads the NSIS installer as the artifact `lp-auditor-desktop-windows`: open the run in **Actions -> desktop-build**, then download it under **Artifacts**. The workflow uses no secrets.
+- **API key**: put `OPENROUTER_API_KEY` (and `PROFILE`, `MAX_COST_USD`) in a `.env` next to `lp-auditor-server.exe` in the install folder, or paste the key in the app (kept in memory only).
+- Run without Tauri: `python -m agent.api`, then open http://127.0.0.1:8765. Details: [desktop/README.md](desktop/README.md), progress log (Hebrew): [docs/DESKTOP_PROGRESS.md](docs/DESKTOP_PROGRESS.md).
+
 ## Install and run
 
 ### From the exe (Windows, no Python needed)

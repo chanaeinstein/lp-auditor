@@ -691,16 +691,29 @@ def route_after_confirm(state: AuditState) -> str:
     return "save_report" if state.get("save_approved") else "end"
 
 
-def make_save_report(printer: Printer = print) -> Callable[[AuditState], AuditState]:
+ReportSaver = Callable[[str, str], Path | None]
+HANDED_OVER_TEXT = "Report approved - handed to the app, not written next to the page."
+
+
+def make_save_report(
+    printer: Printer = print, saver: ReportSaver | None = None
+) -> Callable[[AuditState], AuditState]:
+    """`saver(page_path, report)` writes the approved report. The CLI uses the default
+    (`<page>.report.md` next to the page). The desktop API passes one that returns None
+    for an uploaded page: the user downloads the report instead of a temp-folder file."""
+    write = saver or save_report
+
     def save_report_node(state: AuditState) -> AuditState:
         info("save_report", printer)
         try:
-            path = save_report(state["page_path"], state.get("report", ""))
+            path = write(state["page_path"], state.get("report", ""))
         except OSError as exc:
             return {
                 "error": f"Cannot write the report ({exc.strerror or exc}) - "
                 "check that the folder is writable"
             }
+        if path is None:
+            return {"saved_path": "", "reply": HANDED_OVER_TEXT}
         return {"saved_path": str(path), "reply": f"Report saved to {path}"}
 
     return save_report_node
